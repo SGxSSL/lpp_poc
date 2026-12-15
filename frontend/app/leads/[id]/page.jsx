@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useCallback, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import {
   ArrowLeft,
@@ -42,6 +42,15 @@ import {
   analyzeLead,
   getLeadScoreHistory,
 } from "@/services/leadService";
+import { LoadError, PageLoading } from "@/components/PageState";
+import { useLoad } from "@/lib/useLoad";
+import {
+  average,
+  conversionChange,
+  formatMetric,
+  NOT_AVAILABLE,
+  scoreChange,
+} from "@/lib/metrics";
 import {
   BarChart,
   Bar,
@@ -68,43 +77,38 @@ import {
 
 const COLORS = ["#6366f1", "#8b5cf6", "#ec4899", "#f59e0b", "#10b981"];
 
+const toPercent = (score) => (score == null ? null : score * 10);
+
 export default function LeadDetailPage() {
   const params = useParams();
   const router = useRouter();
   const leadId = params.id;
 
-  const [leadData, setLeadData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const loadLead = useCallback(() => getLeadDetails(leadId), [leadId]);
+  const {
+    data: leadData,
+    setData: setLeadData,
+    loading,
+    error,
+    retry,
+  } = useLoad(loadLead);
   const [activeTab, setActiveTab] = useState("overview");
   const [expandedCalls, setExpandedCalls] = useState({});
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisStatus, setAnalysisStatus] = useState(null);
   const [scoreHistory, setScoreHistory] = useState(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState(null);
 
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const data = await getLeadDetails(leadId);
-        setLeadData(data);
-      } catch (err) {
-        setError(err.message);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchData();
-  }, [leadId]);
-
-  const fetchScoreHistory = async () => {
-    if (scoreHistory) return; // Already loaded
+  const fetchScoreHistory = async (force = false) => {
+    if (scoreHistory && !force) return; // Already loaded
     setLoadingHistory(true);
+    setHistoryError(null);
     try {
       const history = await getLeadScoreHistory(leadId);
       setScoreHistory(history);
     } catch (err) {
-      console.error("Failed to fetch score history:", err);
+      setHistoryError(err.message);
     } finally {
       setLoadingHistory(false);
     }
@@ -113,25 +117,20 @@ export default function LeadDetailPage() {
   const handleAnalyze = async () => {
     setAnalyzing(true);
     setAnalysisStatus(null);
+    let status;
     try {
-      const status = await analyzeLead(leadId);
-      setAnalysisStatus(status);
-
-      // Refresh lead data and score history after analysis
-      const refreshedData = await getLeadDetails(leadId);
-      setLeadData(refreshedData);
-
-      // Refresh score history
-      const history = await getLeadScoreHistory(leadId);
-      setScoreHistory(history);
+      status = await analyzeLead(leadId);
     } catch (err) {
-      setAnalysisStatus({
-        success: false,
-        actions_taken: [err.message],
-      });
-    } finally {
-      setAnalyzing(false);
+      status = { success: false, requestError: err.message };
     }
+    try {
+      setLeadData(await getLeadDetails(leadId));
+    } catch {
+      status = { ...status, refreshFailed: true };
+    }
+    await fetchScoreHistory(true);
+    setAnalysisStatus(status);
+    setAnalyzing(false);
   };
 
   const toggleCallExpand = (callId) => {
@@ -139,37 +138,32 @@ export default function LeadDetailPage() {
   };
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-indigo-500 mx-auto mb-4"></div>
-          <p className="text-gray-600">Loading lead details...</p>
-        </div>
-      </div>
-    );
+    return <PageLoading label="Loading lead details..." />;
   }
 
   if (error) {
+    // 422 means the address holds something that is not a lead number.
+    const notFound = error.status === 404 || error.status === 422;
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-center">
-          <AlertCircle className="w-12 h-12 text-red-500 mx-auto mb-4" />
-          <p className="text-red-600 text-lg">Error: {error}</p>
+      <div className="space-y-6">
+        <h1 className="text-2xl font-bold text-gray-800">
+          {notFound ? "Lead not found" : "Lead details"}
+        </h1>
+        <LoadError
+          message={
+            notFound
+              ? "This lead doesn't exist, or it has been removed."
+              : error.message
+          }
+          onRetry={notFound ? undefined : retry}
+        >
           <button
             onClick={() => router.push("/leads")}
-            className="mt-4 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700"
+            className="px-4 py-2 text-sm font-medium text-gray-800 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
           >
-            Back to Leads
+            Back to leads
           </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (!leadData) {
-    return (
-      <div className="flex items-center justify-center min-h-screen">
-        <p className="text-gray-600">Lead not found</p>
+        </LoadError>
       </div>
     );
   }
@@ -189,48 +183,12 @@ export default function LeadDetailPage() {
   const hasUnanalyzedCalls = unanalyzedCalls.length > 0;
 
   // Calculate average metrics
-  const avgConversionProb =
-    allAnalyses.length > 0
-      ? (
-          allAnalyses.reduce(
-            (sum, a) => sum + (a.conversion_probability || 0),
-            0
-          ) / allAnalyses.length
-        ).toFixed(1)
-      : 0;
-  const avgTrustScore =
-    allAnalyses.length > 0
-      ? (
-          allAnalyses.reduce((sum, a) => sum + (a.trust_score || 0), 0) /
-          allAnalyses.length
-        ).toFixed(1)
-      : 0;
-  const avgClarityScore =
-    allAnalyses.length > 0
-      ? (
-          allAnalyses.reduce((sum, a) => sum + (a.clarity_score || 0), 0) /
-          allAnalyses.length
-        ).toFixed(1)
-      : 0;
-  const avgEmpathyScore =
-    allAnalyses.length > 0
-      ? (
-          allAnalyses.reduce((sum, a) => sum + (a.empathy_score || 0), 0) /
-          allAnalyses.length
-        ).toFixed(1)
-      : 0;
+  const avgConversionProb = average(allAnalyses, "conversion_probability");
+  const avgTrustScore = average(allAnalyses, "trust_score");
 
   // Calculate engagement metrics
   const totalCalls = leadData.call_logs?.length || 0;
-  const avgCallDuration =
-    totalCalls > 0
-      ? Math.round(
-          leadData.call_logs.reduce(
-            (sum, c) => sum + (c.duration_minutes || 0),
-            0
-          ) / totalCalls
-        )
-      : 0;
+  const avgCallDuration = average(leadData.call_logs || [], "duration_minutes");
   const daysSinceLastContact = leadData.last_contact_date
     ? Math.floor(
         (new Date() - new Date(leadData.last_contact_date)) /
@@ -238,27 +196,28 @@ export default function LeadDetailPage() {
       )
     : null;
 
-  // Conversion trend calculation
-  const conversionTrend =
-    allAnalyses.length > 1
-      ? (allAnalyses[allAnalyses.length - 1]?.conversion_probability || 0) -
-        (allAnalyses[0]?.conversion_probability || 0)
-      : 0;
+  const conversionTrend = conversionChange(allAnalyses);
 
-  // Determine priority level
-  const latestConversion = latestAnalysis.conversion_probability || 0;
+  // Without a measured conversion chance there is no basis for a label.
+  const latestConversion = latestAnalysis.conversion_probability;
   const priorityLevel =
-    latestConversion >= 70 ? "high" : latestConversion >= 40 ? "medium" : "low";
-  const priorityLabel =
-    latestConversion >= 70
-      ? "Hot Lead"
+    latestConversion == null
+      ? "unknown"
+      : latestConversion >= 70
+      ? "high"
       : latestConversion >= 40
-      ? "Warm Lead"
-      : "Cold Lead";
+      ? "medium"
+      : "low";
+  const priorityLabel = {
+    unknown: "Not scored yet",
+    high: "Hot Lead",
+    medium: "Warm Lead",
+    low: "Cold Lead",
+  }[priorityLevel];
 
   // Sentiment distribution
   const sentimentCounts = allAnalyses.reduce((acc, a) => {
-    const sentiment = a.sentiment || "neutral";
+    const sentiment = a.sentiment || "unknown";
     acc[sentiment] = (acc[sentiment] || 0) + 1;
     return acc;
   }, {});
@@ -273,37 +232,42 @@ export default function LeadDetailPage() {
       return {
         call: `Call ${idx + 1}`,
         callNum: idx + 1,
-        conversion: analysis?.conversion_probability || 0,
-        trust: analysis?.trust_score ? analysis.trust_score * 10 : 0,
-        clarity: analysis?.clarity_score ? analysis.clarity_score * 10 : 0,
-        empathy: analysis?.empathy_score ? analysis.empathy_score * 10 : 0,
+        // null leaves a gap in the chart instead of a false zero
+        conversion: analysis?.conversion_probability ?? null,
+        trust: toPercent(analysis?.trust_score),
+        clarity: toPercent(analysis?.clarity_score),
+        empathy: toPercent(analysis?.empathy_score),
       };
     }) || [];
 
+  const hasQualityScores = qualityTrend.some(
+    (c) => c.conversion != null || c.trust != null || c.empathy != null
+  );
+
   // Multi-metric radar for latest call
   const radarData = [
-    { metric: "Trust", value: latestAnalysis.trust_score || 0, fullMark: 10 },
+    { metric: "Trust", value: latestAnalysis.trust_score, fullMark: 10 },
     {
       metric: "Clarity",
-      value: latestAnalysis.clarity_score || 0,
+      value: latestAnalysis.clarity_score,
       fullMark: 10,
     },
     {
       metric: "Empathy",
-      value: latestAnalysis.empathy_score || 0,
+      value: latestAnalysis.empathy_score,
       fullMark: 10,
     },
     {
       metric: "Politeness",
-      value: latestAnalysis.politeness_level || 0,
+      value: latestAnalysis.politeness_level,
       fullMark: 10,
     },
     {
       metric: "Formality",
-      value: latestAnalysis.formality_level || 0,
+      value: latestAnalysis.formality_level,
       fullMark: 10,
     },
-  ];
+  ].filter((item) => item.value != null);
 
   // Emotion profile data
   const emotionData = latestAnalysis.emotion_profile
@@ -335,8 +299,10 @@ export default function LeadDetailPage() {
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
-        <div className="flex-1">
-          <h1 className="text-3xl font-bold text-gray-800">{leadData.name}</h1>
+        <div className="flex-1 min-w-0">
+          <h1 className="text-3xl font-bold text-gray-800 wrap-anywhere">
+            {leadData.name || "Unnamed lead"}
+          </h1>
           <p className="text-gray-500">{leadData.lead_type || "Lead"}</p>
         </div>
         <div className="flex gap-2">
@@ -362,15 +328,19 @@ export default function LeadDetailPage() {
                 ? "bg-red-100 text-red-700"
                 : priorityLevel === "medium"
                 ? "bg-yellow-100 text-yellow-700"
-                : "bg-blue-100 text-blue-700"
+                : priorityLevel === "low"
+                ? "bg-blue-100 text-blue-700"
+                : "bg-gray-100 text-gray-700"
             }`}
           >
             {priorityLevel === "high" ? (
               <Flame className="w-4 h-4" />
             ) : priorityLevel === "medium" ? (
               <Zap className="w-4 h-4" />
-            ) : (
+            ) : priorityLevel === "low" ? (
               <Target className="w-4 h-4" />
+            ) : (
+              <Minus className="w-4 h-4" />
             )}
             {priorityLabel}
           </span>
@@ -383,77 +353,34 @@ export default function LeadDetailPage() {
                 : "bg-gray-100 text-gray-700"
             }`}
           >
-            {leadData.status}
+            {leadData.status || "Unknown"}
           </span>
         </div>
       </div>
 
-      {/* Analysis Status Alert */}
-      {analysisStatus && (
+      {analyzing && (
         <div
-          className={`rounded-lg border p-4 ${
-            analysisStatus.success
-              ? "bg-green-50 border-green-200"
-              : "bg-red-50 border-red-200"
-          }`}
+          role="status"
+          className="flex items-start gap-3 rounded-lg border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-900"
         >
-          <div className="flex items-start gap-3">
-            {analysisStatus.success ? (
-              <CheckCircle className="w-5 h-5 text-green-600 shrink-0 mt-0.5" />
-            ) : (
-              <XCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-            )}
-            <div className="flex-1">
-              <h4
-                className={`font-semibold mb-1 ${
-                  analysisStatus.success ? "text-green-900" : "text-red-900"
-                }`}
-              >
-                {analysisStatus.success
-                  ? "Analysis Complete"
-                  : "Analysis Failed"}
-              </h4>
-              <ul className="text-sm space-y-1">
-                {analysisStatus.actions_taken?.map((action, idx) => (
-                  <li
-                    key={idx}
-                    className={
-                      analysisStatus.success ? "text-green-700" : "text-red-700"
-                    }
-                  >
-                    • {action}
-                  </li>
-                ))}
-                {analysisStatus.analysis_errors?.map((error, idx) => (
-                  <li key={idx} className="text-red-700">
-                    • Error: {error}
-                  </li>
-                ))}
-              </ul>
-              {analysisStatus.newly_analyzed > 0 && (
-                <p className="text-sm text-green-700 mt-2">
-                  ✓ Analyzed {analysisStatus.newly_analyzed} call
-                  {analysisStatus.newly_analyzed > 1 ? "s" : ""}
-                </p>
-              )}
-              {analysisStatus.newly_scored && analysisStatus.score_value && (
-                <p className="text-sm text-green-700 mt-1">
-                  ✓ Lead score: {analysisStatus.score_value}
-                </p>
-              )}
-            </div>
-            <button
-              onClick={() => setAnalysisStatus(null)}
-              className="text-gray-400 hover:text-gray-600"
-            >
-              <XCircle className="w-5 h-5" />
-            </button>
-          </div>
+          <RefreshCw className="w-5 h-5 shrink-0 animate-spin motion-reduce:animate-none" />
+          <p>
+            Analyzing {countCalls(unanalyzedCalls.length)}. This can take a
+            while, and you can keep reading this page.
+          </p>
         </div>
       )}
 
-      {/* Unanalyzed Calls Warning - Show only call details */}
-      {hasUnanalyzedCalls && allAnalyses.length === 0 ? (
+      {analysisStatus && (
+        <AnalysisResult
+          status={analysisStatus}
+          onRetry={handleAnalyze}
+          onDismiss={() => setAnalysisStatus(null)}
+        />
+      )}
+
+      {/* No analysis yet - show only call details */}
+      {totalCalls > 0 && allAnalyses.length === 0 ? (
         <div className="space-y-6">
           {/* Call Details with Analyze Prompt */}
           <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
@@ -463,20 +390,27 @@ export default function LeadDetailPage() {
                   Call History
                 </h3>
                 <p className="text-gray-500 text-sm mt-1">
-                  {unanalyzedCalls.length} call
-                  {unanalyzedCalls.length > 1 ? "s" : ""} ready for AI analysis
+                  {!hasUnanalyzedCalls
+                    ? "These calls have no transcript, so they can't be analyzed."
+                    : analyzing
+                    ? `Analyzing ${countCalls(unanalyzedCalls.length)}...`
+                    : `${countCalls(
+                        unanalyzedCalls.length
+                      )} ready for AI analysis`}
                 </p>
               </div>
-              <button
-                onClick={handleAnalyze}
-                disabled={analyzing}
-                className="px-6 py-3 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center gap-2 transition shadow-md hover:shadow-lg"
-              >
-                <Brain
-                  className={`w-5 h-5 ${analyzing ? "animate-spin" : ""}`}
-                />
-                {analyzing ? "Analyzing..." : "Analyze All Calls"}
-              </button>
+              {hasUnanalyzedCalls && (
+                <button
+                  onClick={handleAnalyze}
+                  disabled={analyzing}
+                  className="px-6 py-3 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center gap-2 transition shadow-md hover:shadow-lg"
+                >
+                  <Brain
+                    className={`w-5 h-5 ${analyzing ? "animate-spin" : ""}`}
+                  />
+                  {analyzing ? "Analyzing..." : "Analyze All Calls"}
+                </button>
+              )}
             </div>
 
             {/* Call Cards */}
@@ -497,7 +431,11 @@ export default function LeadDetailPage() {
                           {!call.unstructured_analyses ||
                           call.unstructured_analyses.length === 0 ? (
                             <span className="px-2 py-1 rounded-full text-xs font-medium bg-yellow-100 text-yellow-700">
-                              Not Analyzed
+                              {!call.transcription
+                                ? "No transcript"
+                                : analyzing
+                                ? "Analyzing..."
+                                : "Not Analyzed"}
                             </span>
                           ) : null}
                         </h4>
@@ -510,7 +448,7 @@ export default function LeadDetailPage() {
                     <div className="text-right">
                       <p className="text-sm text-gray-500">Duration</p>
                       <p className="text-xl font-bold text-gray-800">
-                        {call.duration_minutes}m
+                        {formatMetric(call.duration_minutes, 0, "m")}
                       </p>
                     </div>
                   </div>
@@ -581,7 +519,7 @@ export default function LeadDetailPage() {
               <InfoRow
                 icon={<TrendingUp className="w-4 h-4" />}
                 label="Credit Score"
-                value={leadData.credit_score || "N/A"}
+                value={leadData.credit_score ?? "N/A"}
               />
               <InfoRow
                 icon={<Target className="w-4 h-4" />}
@@ -600,59 +538,71 @@ export default function LeadDetailPage() {
         <>
           {/* Executive Summary - KPI Cards */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
-            <KPICard
-              icon={<Gauge className="w-5 h-5" />}
-              label="Conversion Score"
-              value={`${latestConversion.toFixed(0)}%`}
-              trend={conversionTrend}
-              trendLabel={
-                conversionTrend > 0
-                  ? `+${conversionTrend.toFixed(0)}%`
-                  : conversionTrend < 0
-                  ? `${conversionTrend.toFixed(0)}%`
-                  : "No change"
-              }
-              color={
-                priorityLevel === "high"
-                  ? "green"
-                  : priorityLevel === "medium"
-                  ? "yellow"
-                  : "blue"
-              }
-            />
-            <KPICard
-              icon={<Heart className="w-5 h-5" />}
-              label="Trust Score"
-              value={`${(latestAnalysis.trust_score || 0).toFixed(1)}/10`}
-              subtitle={`Avg: ${avgTrustScore}`}
-              color="pink"
-            />
+            {totalCalls > 0 && (
+              <>
+                <KPICard
+                  icon={<Gauge className="w-5 h-5" />}
+                  label="Conversion Score"
+                  value={formatMetric(latestConversion, 0, "%")}
+                  trend={conversionTrend?.points}
+                  trendLabel={
+                    conversionTrend &&
+                    `${describeChange(conversionTrend.points)} since first call`
+                  }
+                  subtitle="No earlier call to compare"
+                  color={
+                    { high: "green", medium: "yellow", low: "blue" }[
+                      priorityLevel
+                    ] || "gray"
+                  }
+                />
+                <KPICard
+                  icon={<Heart className="w-5 h-5" />}
+                  label="Trust Score"
+                  value={formatMetric(latestAnalysis.trust_score, 1, "/10")}
+                  subtitle={`Avg: ${formatMetric(avgTrustScore, 1)}`}
+                  color="pink"
+                />
+              </>
+            )}
             <KPICard
               icon={<Sparkles className="w-5 h-5" />}
               label="Engagement"
-              value={leadData.interest_level || "N/A"}
-              subtitle={`${totalCalls} calls`}
+              value={leadData.interest_level ?? NOT_AVAILABLE}
+              subtitle={countCalls(totalCalls)}
               color="purple"
             />
-            <KPICard
-              icon={<Activity className="w-5 h-5" />}
-              label="Avg Call Duration"
-              value={`${avgCallDuration}m`}
-              subtitle={`Total: ${totalCalls} calls`}
-              color="indigo"
-            />
+            {totalCalls > 0 && (
+              <KPICard
+                icon={<Activity className="w-5 h-5" />}
+                label="Avg Call Duration"
+                value={formatMetric(avgCallDuration, 0, "m")}
+                subtitle={`Total: ${countCalls(totalCalls)}`}
+                color="indigo"
+              />
+            )}
             <KPICard
               icon={<Clock className="w-5 h-5" />}
               label="Last Contact"
               value={
                 daysSinceLastContact !== null
                   ? `${daysSinceLastContact}d`
-                  : "N/A"
+                  : NOT_AVAILABLE
               }
               subtitle={
-                daysSinceLastContact > 7 ? "Follow up needed" : "Recent"
+                daysSinceLastContact === null
+                  ? "No contact recorded"
+                  : daysSinceLastContact > 7
+                  ? "Follow up needed"
+                  : "Recent"
               }
-              color={daysSinceLastContact > 7 ? "red" : "green"}
+              color={
+                daysSinceLastContact === null
+                  ? "gray"
+                  : daysSinceLastContact > 7
+                  ? "red"
+                  : "green"
+              }
             />
           </div>
 
@@ -689,7 +639,7 @@ export default function LeadDetailPage() {
                   <InfoRow
                     icon={<TrendingUp className="w-4 h-4" />}
                     label="Credit Score"
-                    value={leadData.credit_score || "N/A"}
+                    value={leadData.credit_score ?? "N/A"}
                   />
                 </div>
               </div>
@@ -752,12 +702,8 @@ export default function LeadDetailPage() {
                         Conversion Journey Progress
                       </h3>
                       <ConversionJourneyTracker
-                        currentStage={
-                          latestAnalysis.decision_stage || "awareness"
-                        }
-                        intentStrength={
-                          latestAnalysis.intent_strength || "weak"
-                        }
+                        currentStage={latestAnalysis.decision_stage}
+                        intentStrength={latestAnalysis.intent_strength}
                       />
                     </div>
 
@@ -767,76 +713,88 @@ export default function LeadDetailPage() {
                         <h3 className="text-lg font-semibold text-gray-800 mb-4">
                           Performance Across Calls
                         </h3>
-                        <ResponsiveContainer width="100%" height={300}>
-                          <ComposedChart data={qualityTrend}>
-                            <CartesianGrid
-                              strokeDasharray="3 3"
-                              stroke="#f0f0f0"
-                            />
-                            <XAxis dataKey="call" />
-                            <YAxis
-                              label={{
-                                value: "Score",
-                                angle: -90,
-                                position: "insideLeft",
-                              }}
-                            />
-                            <Tooltip />
-                            <Legend />
-                            <Area
-                              type="monotone"
-                              dataKey="conversion"
-                              fill="#6366f1"
-                              fillOpacity={0.2}
-                              stroke="#6366f1"
-                              strokeWidth={2}
-                              name="Conversion %"
-                            />
-                            <Line
-                              type="monotone"
-                              dataKey="trust"
-                              stroke="#ec4899"
-                              strokeWidth={2}
-                              name="Trust (x10)"
-                            />
-                            <Line
-                              type="monotone"
-                              dataKey="empathy"
-                              stroke="#8b5cf6"
-                              strokeWidth={2}
-                              name="Empathy (x10)"
-                            />
-                          </ComposedChart>
-                        </ResponsiveContainer>
+                        {hasQualityScores ? (
+                          <ResponsiveContainer width="100%" height={300}>
+                            <ComposedChart data={qualityTrend}>
+                              <CartesianGrid
+                                strokeDasharray="3 3"
+                                stroke="#f0f0f0"
+                              />
+                              <XAxis dataKey="call" />
+                              <YAxis
+                                label={{
+                                  value: "Score",
+                                  angle: -90,
+                                  position: "insideLeft",
+                                }}
+                              />
+                              <Tooltip />
+                              <Legend />
+                              <Area
+                                type="monotone"
+                                dataKey="conversion"
+                                fill="#6366f1"
+                                fillOpacity={0.2}
+                                stroke="#6366f1"
+                                strokeWidth={2}
+                                name="Conversion %"
+                              />
+                              <Line
+                                type="monotone"
+                                dataKey="trust"
+                                stroke="#ec4899"
+                                strokeWidth={2}
+                                name="Trust (x10)"
+                              />
+                              <Line
+                                type="monotone"
+                                dataKey="empathy"
+                                stroke="#8b5cf6"
+                                strokeWidth={2}
+                                name="Empathy (x10)"
+                              />
+                            </ComposedChart>
+                          </ResponsiveContainer>
+                        ) : (
+                          <p className="text-sm text-gray-600">
+                            No scores were measured on these calls.
+                          </p>
+                        )}
                       </div>
 
                       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
                         <h3 className="text-lg font-semibold text-gray-800 mb-4">
                           Conversation Quality Radar
                         </h3>
-                        <ResponsiveContainer width="100%" height={300}>
-                          <RadarChart data={radarData}>
-                            <PolarGrid stroke="#e5e7eb" />
-                            <PolarAngleAxis
-                              dataKey="metric"
-                              tick={{ fill: "#6b7280", fontSize: 12 }}
-                            />
-                            <PolarRadiusAxis
-                              angle={90}
-                              domain={[0, 10]}
-                              tick={{ fill: "#9ca3af", fontSize: 10 }}
-                            />
-                            <Radar
-                              name="Current"
-                              dataKey="value"
-                              stroke="#6366f1"
-                              fill="#6366f1"
-                              fillOpacity={0.5}
-                              strokeWidth={2}
-                            />
-                            <Tooltip />
-                          </RadarChart>
-                        </ResponsiveContainer>
+                        {radarData.length > 0 ? (
+                          <ResponsiveContainer width="100%" height={300}>
+                            <RadarChart data={radarData}>
+                              <PolarGrid stroke="#e5e7eb" />
+                              <PolarAngleAxis
+                                dataKey="metric"
+                                tick={{ fill: "#6b7280", fontSize: 12 }}
+                              />
+                              <PolarRadiusAxis
+                                angle={90}
+                                domain={[0, 10]}
+                                tick={{ fill: "#9ca3af", fontSize: 10 }}
+                              />
+                              <Radar
+                                name="Current"
+                                dataKey="value"
+                                stroke="#6366f1"
+                                fill="#6366f1"
+                                fillOpacity={0.5}
+                                strokeWidth={2}
+                              />
+                              <Tooltip />
+                            </RadarChart>
+                          </ResponsiveContainer>
+                        ) : (
+                          <p className="text-sm text-gray-600">
+                            No scores were measured on these calls.
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -866,7 +824,7 @@ export default function LeadDetailPage() {
                           <InfoRow
                             icon={<TrendingUp className="w-4 h-4" />}
                             label="Credit Score"
-                            value={leadData.credit_score || "N/A"}
+                            value={leadData.credit_score ?? "N/A"}
                           />
                         </div>
                       </div>
@@ -893,9 +851,12 @@ export default function LeadDetailPage() {
                       <MetricCard
                         icon={<Target className="w-6 h-6 text-indigo-600" />}
                         label="Current Conversion"
-                        value={`${latestConversion.toFixed(0)}%`}
-                        subtitle={`Average: ${avgConversionProb}%`}
-                        trend={conversionTrend}
+                        value={formatMetric(latestConversion, 0, "%")}
+                        subtitle={`Average: ${formatMetric(
+                          avgConversionProb,
+                          0,
+                          "%"
+                        )}`}
                       />
                       <MetricCard
                         icon={<Zap className="w-6 h-6 text-yellow-600" />}
@@ -965,11 +926,13 @@ export default function LeadDetailPage() {
                                 ? "bg-red-200 text-red-800"
                                 : latestAnalysis.followup_priority === "Medium"
                                 ? "bg-yellow-200 text-yellow-800"
-                                : "bg-green-200 text-green-800"
+                                : latestAnalysis.followup_priority === "Low"
+                                ? "bg-green-200 text-green-800"
+                                : "bg-gray-200 text-gray-800"
                             }`}
                           >
                             Priority:{" "}
-                            {latestAnalysis.followup_priority || "Medium"}
+                            {latestAnalysis.followup_priority || "Not set"}
                           </span>
                         </div>
                       </div>
@@ -983,7 +946,7 @@ export default function LeadDetailPage() {
                     <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                       <EmotionalMetricCard
                         label="Sentiment"
-                        value={latestAnalysis.sentiment || "neutral"}
+                        value={latestAnalysis.sentiment || "Unknown"}
                         icon={
                           latestAnalysis.sentiment === "positive" ? (
                             <ThumbsUp className="w-5 h-5" />
@@ -1015,9 +978,11 @@ export default function LeadDetailPage() {
                       />
                       <EmotionalMetricCard
                         label="Empathy Score"
-                        value={`${(latestAnalysis.empathy_score || 0).toFixed(
-                          1
-                        )}/10`}
+                        value={formatMetric(
+                          latestAnalysis.empathy_score,
+                          1,
+                          "/10"
+                        )}
                         icon={<Heart className="w-5 h-5" />}
                         color="indigo"
                       />
@@ -1145,6 +1110,11 @@ export default function LeadDetailPage() {
                           Loading score history...
                         </p>
                       </div>
+                    ) : historyError ? (
+                      <LoadError
+                        message={historyError}
+                        onRetry={() => fetchScoreHistory(true)}
+                      />
                     ) : scoreHistory && scoreHistory.total_versions > 0 ? (
                       <>
                         {/* Summary Card */}
@@ -1174,6 +1144,10 @@ export default function LeadDetailPage() {
                                   <p className="text-3xl font-bold text-indigo-900">
                                     {scoreHistory.current_score.score}
                                   </p>
+                                  <ScoreChange
+                                    history={scoreHistory.score_history}
+                                    index={0}
+                                  />
                                 </div>
                                 <div className="text-right">
                                   <p className="text-xs text-indigo-600 mb-1">
@@ -1194,55 +1168,39 @@ export default function LeadDetailPage() {
                           )}
                         </div>
 
-                        {/* Score History Timeline */}
-                        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-                          <h4 className="text-md font-semibold text-gray-800 mb-4">
-                            Version Timeline
-                          </h4>
-                          <div className="space-y-4">
-                            {scoreHistory.score_history.map((score, idx) => {
-                              // Skip the first item (current score) since it's shown above
-                              if (idx === 0) return null;
+                        {scoreHistory.score_history.length > 1 && (
+                          <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
+                            <h4 className="text-md font-semibold text-gray-800 mb-4">
+                              Earlier scores
+                            </h4>
+                            <div className="space-y-4">
+                              {scoreHistory.score_history.map((score, idx) => {
+                                // The first item is the current score, shown above
+                                if (idx === 0) return null;
 
-                              return (
-                                <div
-                                  key={score.id}
-                                  className={`border-l-4 pl-4 py-3 ${
-                                    idx === 0
-                                      ? "border-indigo-600 bg-indigo-50"
-                                      : "border-gray-300 bg-gray-50"
-                                  } rounded-r-lg`}
-                                >
-                                  <div className="flex items-start justify-between">
-                                    <div className="flex-1">
+                                return (
+                                  <div
+                                    key={score.id}
+                                    className="flex items-start justify-between gap-4 rounded-lg border border-gray-200 bg-gray-50 p-4"
+                                  >
+                                    <div className="min-w-0">
                                       <div className="flex items-center gap-3 mb-2">
-                                        <span
-                                          className={`px-3 py-1 rounded-full text-xs font-bold ${
-                                            idx === 0
-                                              ? "bg-indigo-600 text-white"
-                                              : "bg-gray-600 text-white"
-                                          }`}
-                                        >
+                                        <span className="px-3 py-1 rounded-full text-xs font-bold bg-gray-600 text-white">
                                           v{score.version}
                                         </span>
                                         <span className="text-2xl font-bold text-gray-800">
                                           {score.score}
                                         </span>
-                                        {idx === 0 && (
-                                          <span className="px-2 py-1 bg-green-100 text-green-700 text-xs font-medium rounded-full">
-                                            Current
-                                          </span>
-                                        )}
                                       </div>
 
-                                      <p className="text-sm text-gray-600 mb-2">
+                                      <p className="text-sm text-gray-600 mb-2 wrap-anywhere">
                                         {score.reason}
                                       </p>
 
                                       <div className="flex items-center gap-4 text-xs text-gray-500">
                                         <span className="flex items-center gap-1">
                                           <Phone className="w-3 h-3" />
-                                          {score.total_calls_analyzed} calls
+                                          {countCalls(score.total_calls_analyzed)}
                                         </span>
                                         <span className="flex items-center gap-1">
                                           <Calendar className="w-3 h-3" />
@@ -1252,64 +1210,24 @@ export default function LeadDetailPage() {
                                         </span>
                                       </div>
 
-                                      {score.call_ids_snapshot &&
-                                        score.call_ids_snapshot.length > 0 && (
-                                          <div className="mt-2">
-                                            <p className="text-xs text-gray-500">
-                                              Call IDs:{" "}
-                                              {score.call_ids_snapshot.join(
-                                                ", "
-                                              )}
-                                            </p>
-                                          </div>
-                                        )}
+                                      {score.call_ids_snapshot?.length > 0 && (
+                                        <p className="mt-2 text-xs text-gray-500 wrap-anywhere">
+                                          Call IDs:{" "}
+                                          {score.call_ids_snapshot.join(", ")}
+                                        </p>
+                                      )}
                                     </div>
 
-                                    {idx > 0 &&
-                                      scoreHistory.score_history[idx - 1] && (
-                                        <div className="ml-4 text-right">
-                                          <div
-                                            className={`flex items-center gap-1 text-sm font-medium ${
-                                              score.score >
-                                              scoreHistory.score_history[
-                                                idx - 1
-                                              ].score
-                                                ? "text-green-600"
-                                                : score.score <
-                                                  scoreHistory.score_history[
-                                                    idx - 1
-                                                  ].score
-                                                ? "text-red-600"
-                                                : "text-gray-600"
-                                            }`}
-                                          >
-                                            {score.score >
-                                            scoreHistory.score_history[idx - 1]
-                                              .score ? (
-                                              <ArrowUpRight className="w-4 h-4" />
-                                            ) : score.score <
-                                              scoreHistory.score_history[
-                                                idx - 1
-                                              ].score ? (
-                                              <ArrowDownRight className="w-4 h-4" />
-                                            ) : (
-                                              <Minus className="w-4 h-4" />
-                                            )}
-                                            {(
-                                              score.score -
-                                              scoreHistory.score_history[
-                                                idx - 1
-                                              ].score
-                                            ).toFixed(1)}
-                                          </div>
-                                        </div>
-                                      )}
+                                    <ScoreChange
+                                      history={scoreHistory.score_history}
+                                      index={idx}
+                                    />
                                   </div>
-                                </div>
-                              );
-                            })}
+                                );
+                              })}
+                            </div>
                           </div>
-                        </div>
+                        )}
                       </>
                     ) : (
                       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-12 text-center">
@@ -1334,6 +1252,101 @@ export default function LeadDetailPage() {
 }
 
 // Helper Components
+const countCalls = (n) => `${n ?? 0} call${n === 1 ? "" : "s"}`;
+
+const describeChange = (points) =>
+  points === 0
+    ? "No change"
+    : `${points > 0 ? "Up" : "Down"} ${Math.abs(points)} point${
+        Math.abs(points) === 1 ? "" : "s"
+      }`;
+
+function ScoreChange({ history, index }) {
+  const change = scoreChange(history, index);
+  if (change === null) {
+    return (
+      <p className="text-sm text-gray-600 whitespace-nowrap">First score</p>
+    );
+  }
+  const Icon = change > 0 ? ArrowUpRight : change < 0 ? ArrowDownRight : Minus;
+  return (
+    <p
+      className={`flex items-center gap-1 text-sm font-medium whitespace-nowrap ${
+        change > 0
+          ? "text-green-700"
+          : change < 0
+          ? "text-red-700"
+          : "text-gray-600"
+      }`}
+    >
+      <Icon className="w-4 h-4" />
+      {describeChange(change)}
+    </p>
+  );
+}
+
+function AnalysisResult({ status, onRetry, onDismiss }) {
+  const failedCalls = status.analysis_errors?.length || 0;
+  const title = status.success
+    ? "Analysis complete"
+    : status.requestError
+    ? "We couldn't confirm the analysis"
+    : failedCalls > 0
+    ? `${countCalls(failedCalls)} couldn't be analyzed`
+    : "We couldn't score this lead";
+
+  return (
+    <div
+      role={status.success ? "status" : "alert"}
+      className={`flex items-start gap-3 rounded-lg border p-4 text-sm ${
+        status.success
+          ? "bg-green-50 border-green-200 text-green-900"
+          : "bg-red-50 border-red-200 text-red-900"
+      }`}
+    >
+      {status.success ? (
+        <CheckCircle className="w-5 h-5 shrink-0 text-green-700" />
+      ) : (
+        <AlertCircle className="w-5 h-5 shrink-0 text-red-700" />
+      )}
+      <div className="flex-1 space-y-1">
+        <p className="font-semibold">{title}</p>
+        {status.newly_analyzed > 0 && (
+          <p>Analyzed {countCalls(status.newly_analyzed)}.</p>
+        )}
+        {status.newly_scored && <p>New lead score: {status.score_value}.</p>}
+        {status.requestError && <p>{status.requestError}</p>}
+        {!status.success && (
+          <p>
+            Your calls and transcripts are still saved. Try again, or read the
+            transcripts on this page.
+          </p>
+        )}
+        {status.refreshFailed && (
+          <p>
+            This page may be out of date. Reload it to see the latest details.
+          </p>
+        )}
+        {!status.success && (
+          <button
+            onClick={onRetry}
+            className="mt-2 px-4 py-2 font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700"
+          >
+            Try again
+          </button>
+        )}
+      </div>
+      <button
+        onClick={onDismiss}
+        aria-label="Dismiss message"
+        className="p-1 text-gray-600 hover:text-gray-900"
+      >
+        <XCircle className="w-5 h-5" />
+      </button>
+    </div>
+  );
+}
+
 function TabButton({ active, onClick, icon, label }) {
   return (
     <button
@@ -1383,16 +1396,16 @@ function AIAnalysisCard({ analysis, index }) {
         <MetricCard label="Decision Stage" value={analysis.decision_stage} />
         <MetricCard
           label="Conversion Probability"
-          value={`${analysis.conversion_probability}%`}
+          value={formatMetric(analysis.conversion_probability, 0, "%")}
         />
-        <MetricCard label="Trust Score" value={`${analysis.trust_score}/10`} />
+        <MetricCard label="Trust Score" value={formatMetric(analysis.trust_score, 1, "/10")} />
         <MetricCard
           label="Clarity Score"
-          value={`${analysis.clarity_score}/10`}
+          value={formatMetric(analysis.clarity_score, 1, "/10")}
         />
         <MetricCard
           label="Empathy Score"
-          value={`${analysis.empathy_score}/10`}
+          value={formatMetric(analysis.empathy_score, 1, "/10")}
         />
       </div>
 
@@ -1442,7 +1455,7 @@ function AIAnalysisCard({ analysis, index }) {
           </p>
           <p className="text-sm text-indigo-700">{analysis.next_actions}</p>
           <p className="text-xs text-indigo-600 mt-2">
-            Priority: {analysis.followup_priority}
+            Priority: {analysis.followup_priority || "Not set"}
           </p>
         </div>
       )}
@@ -1450,11 +1463,17 @@ function AIAnalysisCard({ analysis, index }) {
   );
 }
 
-function MetricCard({ label, value }) {
+function MetricCard({ icon, label, value, subtitle }) {
   return (
-    <div>
-      <p className="text-xs text-gray-500 mb-1">{label}</p>
-      <p className="text-sm font-medium text-gray-800">{value || "N/A"}</p>
+    <div className="flex items-start gap-3">
+      {icon}
+      <div className="min-w-0">
+        <p className="text-xs text-gray-500 mb-1">{label}</p>
+        <p className="text-sm font-medium text-gray-800 wrap-anywhere">
+          {value ?? NOT_AVAILABLE}
+        </p>
+        {subtitle && <p className="text-xs text-gray-600 mt-1">{subtitle}</p>}
+      </div>
     </div>
   );
 }
@@ -1470,6 +1489,7 @@ function KPICard({ icon, label, value, trend, trendLabel, subtitle, color }) {
     purple: "bg-purple-50 text-purple-600 border-purple-200",
     indigo: "bg-indigo-50 text-indigo-600 border-indigo-200",
     red: "bg-red-50 text-red-600 border-red-200",
+    gray: "bg-gray-100 text-gray-600 border-gray-200",
   };
 
   const trendColorClasses =
@@ -1526,7 +1546,6 @@ function ConversionJourneyTracker({ currentStage, intentStrength }) {
   const currentIndex = stages.findIndex(
     (s) => s.id === currentStage?.toLowerCase()
   );
-  const activeIndex = currentIndex >= 0 ? currentIndex : 0;
 
   const intentColors = {
     strong: "bg-green-500",
@@ -1542,7 +1561,7 @@ function ConversionJourneyTracker({ currentStage, intentStrength }) {
             <div className="flex flex-col items-center flex-1">
               <div
                 className={`w-12 h-12 rounded-full flex items-center justify-center mb-2 transition ${
-                  idx <= activeIndex
+                  idx <= currentIndex
                     ? "bg-indigo-600 text-white"
                     : "bg-gray-200 text-gray-400"
                 }`}
@@ -1551,7 +1570,7 @@ function ConversionJourneyTracker({ currentStage, intentStrength }) {
               </div>
               <p
                 className={`text-xs font-medium ${
-                  idx <= activeIndex ? "text-indigo-600" : "text-gray-400"
+                  idx <= currentIndex ? "text-indigo-600" : "text-gray-400"
                 }`}
               >
                 {stage.label}
@@ -1560,13 +1579,18 @@ function ConversionJourneyTracker({ currentStage, intentStrength }) {
             {idx < stages.length - 1 && (
               <div
                 className={`h-1 flex-1 mx-2 rounded transition ${
-                  idx < activeIndex ? "bg-indigo-600" : "bg-gray-200"
+                  idx < currentIndex ? "bg-indigo-600" : "bg-gray-200"
                 }`}
               />
             )}
           </div>
         ))}
       </div>
+      {currentIndex < 0 && (
+        <p className="text-center text-sm text-gray-600">
+          The decision stage isn&apos;t known yet.
+        </p>
+      )}
       <div className="flex items-center gap-2 justify-center pt-4">
         <span className="text-sm text-gray-600">Intent Strength:</span>
         <span
@@ -1588,21 +1612,20 @@ function KeyInsightsPanel({
 }) {
   const insights = [];
 
-  if (conversionTrend > 10) {
+  if (conversionTrend && Math.abs(conversionTrend.points) > 10) {
+    const up = conversionTrend.points > 0;
     insights.push({
-      icon: <TrendingUp className="w-5 h-5 text-green-600" />,
-      text: `Conversion probability increased by ${conversionTrend.toFixed(
-        0
-      )}% - Strong positive trend!`,
-      type: "success",
-    });
-  } else if (conversionTrend < -10) {
-    insights.push({
-      icon: <TrendingDown className="w-5 h-5 text-red-600" />,
-      text: `Conversion probability declined by ${Math.abs(
-        conversionTrend
-      ).toFixed(0)}% - Immediate attention needed`,
-      type: "warning",
+      icon: up ? (
+        <TrendingUp className="w-5 h-5 text-green-600" />
+      ) : (
+        <TrendingDown className="w-5 h-5 text-red-600" />
+      ),
+      text: `Conversion chance: ${describeChange(
+        conversionTrend.points
+      ).toLowerCase()} since the first analyzed call (${countCalls(
+        conversionTrend.calls
+      )} compared)`,
+      type: up ? "success" : "warning",
     });
   }
 
@@ -1617,7 +1640,7 @@ function KeyInsightsPanel({
   if (latestAnalysis.followup_priority === "High") {
     insights.push({
       icon: <Flame className="w-5 h-5 text-red-600" />,
-      text: "High priority follow-up required - Hot lead opportunity",
+      text: "High-priority follow-up suggested by the latest call",
       type: "urgent",
     });
   }
@@ -1625,7 +1648,7 @@ function KeyInsightsPanel({
   if ((latestAnalysis.trust_score || 0) >= 8) {
     insights.push({
       icon: <Heart className="w-5 h-5 text-pink-600" />,
-      text: "High trust score - Strong relationship established",
+      text: "High trust score on the latest call",
       type: "success",
     });
   }
@@ -1691,7 +1714,7 @@ function EmotionalMetricCard({ label, value, icon, color }) {
 
 function EnhancedCallCard({ call, callNumber, expanded, onToggle }) {
   const analysis = call.unstructured_analyses?.[0];
-  const sentiment = call.sentiment || analysis?.sentiment || "neutral";
+  const sentiment = call.sentiment || analysis?.sentiment || "unknown";
   const sentimentColor =
     sentiment === "positive"
       ? "green"
@@ -1732,7 +1755,7 @@ function EnhancedCallCard({ call, callNumber, expanded, onToggle }) {
         <div className="text-right">
           <p className="text-sm text-gray-500">Duration</p>
           <p className="text-xl font-bold text-gray-800">
-            {call.duration_minutes}m
+            {formatMetric(call.duration_minutes, 0, "m")}
           </p>
         </div>
       </div>
@@ -1743,25 +1766,25 @@ function EnhancedCallCard({ call, callNumber, expanded, onToggle }) {
           <div className="text-center">
             <p className="text-xs text-gray-500 mb-1">Conversion</p>
             <p className="text-lg font-bold text-indigo-600">
-              {analysis.conversion_probability}%
+              {formatMetric(analysis.conversion_probability, 0, "%")}
             </p>
           </div>
           <div className="text-center">
             <p className="text-xs text-gray-500 mb-1">Trust</p>
             <p className="text-lg font-bold text-pink-600">
-              {(analysis.trust_score || 0).toFixed(1)}/10
+              {formatMetric(analysis.trust_score, 1, "/10")}
             </p>
           </div>
           <div className="text-center">
             <p className="text-xs text-gray-500 mb-1">Clarity</p>
             <p className="text-lg font-bold text-purple-600">
-              {(analysis.clarity_score || 0).toFixed(1)}/10
+              {formatMetric(analysis.clarity_score, 1, "/10")}
             </p>
           </div>
           <div className="text-center">
             <p className="text-xs text-gray-500 mb-1">Empathy</p>
             <p className="text-lg font-bold text-green-600">
-              {(analysis.empathy_score || 0).toFixed(1)}/10
+              {formatMetric(analysis.empathy_score, 1, "/10")}
             </p>
           </div>
         </div>

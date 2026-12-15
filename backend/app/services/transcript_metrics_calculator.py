@@ -96,8 +96,8 @@ class TranscriptMetricsCalculator:
         Extract top keywords with frequency (no sentiment context).
         Returns list of {keyword, frequency}
         """
-        # Tokenize
-        words = re.findall(r'\b[a-z]{3,}\b', self.transcript)
+        # Tokenize what was said, without the "Agent:" and "Customer:" labels
+        words = re.findall(r'\b[a-z]{3,}\b', ' '.join(line['text_lower'] for line in self.lines))
         
         # Filter stop words
         filtered_words = [w for w in words if w not in self.STOP_WORDS]

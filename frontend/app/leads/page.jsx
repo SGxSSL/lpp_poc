@@ -1,18 +1,29 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Search, ChevronUp, ChevronDown } from "lucide-react";
 import LeadModal from "@/components/LeadModal";
+import { LoadError, PageLoading } from "@/components/PageState";
 import { getAllLeads } from "@/services/leadService";
+import { useLoad } from "@/lib/useLoad";
+
+function SortIndicator({ column, sortConfig }) {
+  if (sortConfig.key !== column) {
+    return <ChevronUp className="w-4 h-4 text-gray-400" />;
+  }
+  return sortConfig.direction === "asc" ? (
+    <ChevronUp className="w-4 h-4 text-indigo-600" />
+  ) : (
+    <ChevronDown className="w-4 h-4 text-indigo-600" />
+  );
+}
 
 export default function LeadsPage() {
   const router = useRouter();
   const [selectedLead, setSelectedLead] = useState(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [leads, setLeads] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const { data: leads, loading, error, retry } = useLoad(getAllLeads);
   const [sortConfig, setSortConfig] = useState({
     key: "name",
     direction: "asc",
@@ -27,50 +38,15 @@ export default function LeadsPage() {
     }));
   };
 
-  // Sort indicator component
-  const SortIndicator = ({ column }) => {
-    if (sortConfig.key !== column) {
-      return <ChevronUp className="w-4 h-4 text-gray-400" />;
-    }
-    return sortConfig.direction === "asc" ? (
-      <ChevronUp className="w-4 h-4 text-indigo-600" />
-    ) : (
-      <ChevronDown className="w-4 h-4 text-indigo-600" />
-    );
-  };
-
-  // ✅ Fetch leads on mount
-  useEffect(() => {
-    const fetchLeads = async () => {
-      try {
-        const data = await getAllLeads();
-        setLeads(Array.isArray(data) ? data : []);
-      } catch (err) {
-        console.error("Failed to fetch leads:", err);
-        setError(err.message || "Failed to load leads");
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchLeads();
-  }, []);
-
-  // ✅ Loading state
   if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-lg animate-pulse text-gray-700">
-          Loading leads...
-        </div>
-      </div>
-    );
+    return <PageLoading title="All Leads" label="Loading leads..." />;
   }
 
-  // ✅ Error state
   if (error) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-lg text-red-600">Error: {error}</div>
+      <div className="space-y-6">
+        <h1 className="text-2xl font-bold text-gray-800">All Leads</h1>
+        <LoadError message={error.message} onRetry={retry} />
       </div>
     );
   }
@@ -78,8 +54,9 @@ export default function LeadsPage() {
   // ✅ Filter and sort leads
   const sortedAndFilteredLeads = [...leads]
     .filter((lead) => {
-      const query = searchQuery.toLowerCase();
+      const query = searchQuery.trim().toLowerCase();
       return (
+        !query ||
         lead.name?.toLowerCase().includes(query) ||
         lead.email?.toLowerCase().includes(query) ||
         lead.phone?.toLowerCase().includes(query) ||
@@ -148,7 +125,7 @@ export default function LeadsPage() {
                 >
                   <div className="flex items-center gap-1">
                     Name
-                    <SortIndicator column="name" />
+                    <SortIndicator column="name" sortConfig={sortConfig} />
                   </div>
                 </th>
                 <th
@@ -157,7 +134,7 @@ export default function LeadsPage() {
                 >
                   <div className="flex items-center gap-1">
                     Email
-                    <SortIndicator column="email" />
+                    <SortIndicator column="email" sortConfig={sortConfig} />
                   </div>
                 </th>
                 <th
@@ -166,7 +143,7 @@ export default function LeadsPage() {
                 >
                   <div className="flex items-center gap-1">
                     Phone
-                    <SortIndicator column="phone" />
+                    <SortIndicator column="phone" sortConfig={sortConfig} />
                   </div>
                 </th>
                 <th
@@ -175,7 +152,7 @@ export default function LeadsPage() {
                 >
                   <div className="flex items-center gap-1">
                     Lead Type
-                    <SortIndicator column="lead_type" />
+                    <SortIndicator column="lead_type" sortConfig={sortConfig} />
                   </div>
                 </th>
                 <th
@@ -184,7 +161,7 @@ export default function LeadsPage() {
                 >
                   <div className="flex items-center gap-1">
                     Credit Score
-                    <SortIndicator column="credit_score" />
+                    <SortIndicator column="credit_score" sortConfig={sortConfig} />
                   </div>
                 </th>
                 <th
@@ -193,7 +170,7 @@ export default function LeadsPage() {
                 >
                   <div className="flex items-center gap-1">
                     Interest Level
-                    <SortIndicator column="interest_level" />
+                    <SortIndicator column="interest_level" sortConfig={sortConfig} />
                   </div>
                 </th>
                 <th
@@ -202,7 +179,7 @@ export default function LeadsPage() {
                 >
                   <div className="flex items-center gap-1">
                     Status
-                    <SortIndicator column="status" />
+                    <SortIndicator column="status" sortConfig={sortConfig} />
                   </div>
                 </th>
                 <th
@@ -211,7 +188,7 @@ export default function LeadsPage() {
                 >
                   <div className="flex items-center gap-1">
                     Last Contact
-                    <SortIndicator column="last_contact_date" />
+                    <SortIndicator column="last_contact_date" sortConfig={sortConfig} />
                   </div>
                 </th>
               </tr>
@@ -265,8 +242,22 @@ export default function LeadsPage() {
           </table>
 
           {sortedAndFilteredLeads.length === 0 && (
-            <div className="p-6 text-center text-gray-500 text-sm">
-              No leads found.
+            <div role="status" className="p-6 text-center text-gray-600 text-sm">
+              {leads.length === 0 ? (
+                <p>No leads yet. New leads will appear here once they are added.</p>
+              ) : (
+                <>
+                  <p className="wrap-anywhere">
+                    No leads match &ldquo;{searchQuery.trim()}&rdquo;.
+                  </p>
+                  <button
+                    onClick={() => setSearchQuery("")}
+                    className="mt-2 px-3 py-2 font-medium text-indigo-700 hover:text-indigo-900"
+                  >
+                    Clear search
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

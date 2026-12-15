@@ -103,19 +103,7 @@ async def score_lead(lead_id: int, db: AsyncSession) -> bool:
             logger.warning(f"  ⚠️  Could not score lead {lead_id}: {score_result['error']}")
             return False
         
-        # Save score
-        new_score = LeadScore(
-            lead_id=lead_id,
-            officer_id=score_result.get("officer_id"),
-            score=score_result.get("score", 0.0),
-            reason=score_result.get("reason", "Calculated from structured and unstructured data")
-        )
-        
-        db.add(new_score)
-        await db.commit()
-        await db.refresh(new_score)
-        
-        logger.info(f"  ✅ Lead {lead_id} scored: {new_score.score:.2f}")
+        logger.info(f"  ✅ Lead {lead_id} scored: {score_result['score']:.2f}")
         return True
         
     except Exception as e:

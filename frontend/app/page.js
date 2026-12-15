@@ -1,6 +1,5 @@
 "use client";
 
-import { useState, useEffect } from "react";
 import {
   ArrowUpRight,
   Users,
@@ -32,6 +31,9 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { getDashboardData } from "@/services/leadService";
+import { LoadError, PageLoading } from "@/components/PageState";
+import { useLoad } from "@/lib/useLoad";
+import { formatMetric, NOT_AVAILABLE } from "@/lib/metrics";
 import {
   PieChart,
   Pie,
@@ -58,50 +60,27 @@ import {
   ZAxis,
 } from "recharts";
 
+const TITLE = "Lead Intelligence Dashboard";
+
+// 0-10 scores are shown as percentages on this page.
+const tenPointPercent = (value) =>
+  formatMetric(value == null ? null : value * 10, 0, "%");
+
 export default function DashboardPage() {
   const router = useRouter();
-  const [dashboardData, setDashboardData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const data = await getDashboardData();
-        setDashboardData(data);
-      } catch (err) {
-        setError(err.message);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchData();
-  }, []);
+  const { data: dashboardData, loading, error, retry } = useLoad(getDashboardData);
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-indigo-500 mx-auto mb-4"></div>
-          <p className="text-gray-600">Loading dashboard...</p>
-        </div>
-      </div>
-    );
+    return <PageLoading title={TITLE} label="Loading the dashboard..." />;
   }
 
   if (error) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-center">
-          <AlertCircle className="w-12 h-12 text-red-500 mx-auto mb-4" />
-          <p className="text-red-600 text-lg">Error: {error}</p>
-        </div>
+      <div className="space-y-6">
+        <h1 className="text-2xl font-bold text-gray-800">{TITLE}</h1>
+        <LoadError message={error.message} onRetry={retry} />
       </div>
     );
-  }
-
-  if (!dashboardData) {
-    return null;
   }
 
   const { metrics, analytics, priority_leads } = dashboardData;
@@ -131,7 +110,7 @@ export default function DashboardPage() {
     (item) => ({
       name: item.stage,
       count: item.count,
-      conversion: item.avg_conversion_prob || 0,
+      conversion: item.avg_conversion_prob,
     })
   );
 
@@ -210,31 +189,33 @@ export default function DashboardPage() {
     },
     {
       title: "Avg Credit Score",
-      value: Math.round(metrics.avg_credit_score),
+      value: metrics.avg_credit_score
+        ? Math.round(metrics.avg_credit_score)
+        : NOT_AVAILABLE,
       icon: Award,
       color: "bg-indigo-100 text-indigo-600",
     },
     {
       title: "Avg Conversion",
-      value: `${Math.round(metrics.avg_conversion_probability || 0)}%`,
+      value: formatMetric(metrics.avg_conversion_probability, 0, "%"),
       icon: Target,
       color: "bg-yellow-100 text-yellow-600",
     },
     {
       title: "Avg Trust Score",
-      value: ((metrics.avg_trust_score || 0) * 10).toFixed(0) + "%",
+      value: tenPointPercent(metrics.avg_trust_score),
       icon: Shield,
       color: "bg-teal-100 text-teal-600",
     },
     {
       title: "Avg Clarity",
-      value: ((metrics.avg_clarity_score || 0) * 10).toFixed(0) + "%",
+      value: tenPointPercent(metrics.avg_clarity_score),
       icon: MessageSquare,
       color: "bg-purple-100 text-purple-600",
     },
     {
       title: "Avg Empathy",
-      value: ((metrics.avg_empathy_score || 0) * 10).toFixed(0) + "%",
+      value: tenPointPercent(metrics.avg_empathy_score),
       icon: Heart,
       color: "bg-pink-100 text-pink-600",
     },
@@ -245,7 +226,7 @@ export default function DashboardPage() {
       {/* Header */}
       <div>
         <h1 className="text-3xl font-bold text-gray-800">
-          Lead Intelligence Dashboard
+          {TITLE}
         </h1>
         <p className="text-gray-500 mt-1">
           Comprehensive insights and analytics for lead prioritization
@@ -351,9 +332,7 @@ export default function DashboardPage() {
                               : "text-gray-600"
                           }`}
                         >
-                          {lead.lead_score
-                            ? Math.round(lead.lead_score)
-                            : "N/A"}
+                          {formatMetric(lead.lead_score)}
                         </span>
                       </div>
                       <div className="w-full bg-gray-200 rounded-full h-1.5 mt-1">
@@ -386,22 +365,20 @@ export default function DashboardPage() {
                     </td>
                     <td className="py-4 px-6">
                       <span className="text-sm font-medium text-gray-700">
-                        {lead.conversion_probability
-                          ? `${Math.round(lead.conversion_probability)}%`
-                          : "N/A"}
+                        {formatMetric(lead.conversion_probability, 0, "%")}
                       </span>
                     </td>
                     <td className="py-4 px-6">
                       <span className="text-sm font-medium text-gray-700">
-                        {lead.trust_score
-                          ? `${Math.round(lead.trust_score * 10)}%`
-                          : "N/A"}
+                        {tenPointPercent(lead.trust_score)}
                       </span>
                     </td>
                     <td className="py-4 px-6">
                       <span
                         className={`font-semibold ${
-                          lead.credit_score >= 750
+                          lead.credit_score == null
+                            ? "text-gray-600"
+                            : lead.credit_score >= 750
                             ? "text-green-600"
                             : lead.credit_score >= 700
                             ? "text-blue-600"
@@ -410,7 +387,7 @@ export default function DashboardPage() {
                             : "text-red-600"
                         }`}
                       >
-                        {lead.credit_score || "N/A"}
+                        {lead.credit_score ?? NOT_AVAILABLE}
                       </span>
                     </td>
                     <td className="py-4 px-6 text-sm text-gray-500">

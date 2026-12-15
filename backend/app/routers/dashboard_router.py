@@ -15,12 +15,33 @@ from app.models.lead import Lead
 from app.models.call_log import CallLog
 from app.models.unstructured_analysis import UnstructuredAnalysis
 from app.models.lead_score import LeadScore
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 import logging
 import json
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
+
+
+def average(values):
+    """Average of the measured values, or None if nothing was measured."""
+    measured = [value for value in values if value is not None]
+    return round(sum(measured) / len(measured), 2) if measured else None
+
+
+def count_values(values):
+    return Counter(value for value in values if value is not None).items()
+
+
+def daily_averages(analyses, field, since):
+    """(date, average, count) for each day with measured values, oldest first."""
+    days = defaultdict(list)
+    for analysis in analyses:
+        value = getattr(analysis, field)
+        if value is not None and analysis.created_at and analysis.created_at >= since:
+            days[str(analysis.created_at.date())].append(value)
+    return [(day, average(values), len(values)) for day, values in sorted(days.items())]
 
 
 @router.get("/", response_model=DashboardResponse)
@@ -30,121 +51,65 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
     """
     logger.info("📊 Fetching dashboard data")
     
+    # Each request to the database takes a noticeable time, so the rows are read once and counted here
+    # shortcut: reads every analysis on each load, move the counting into SQL at around 50,000 calls
+    leads = (await db.execute(
+        select(Lead.status, Lead.lead_type, Lead.interest_level, Lead.credit_score)
+    )).all()
+    analyses = (await db.execute(
+        select(
+            UnstructuredAnalysis.call_id,
+            UnstructuredAnalysis.created_at,
+            UnstructuredAnalysis.sentiment,
+            UnstructuredAnalysis.decision_stage,
+            UnstructuredAnalysis.intent_strength,
+            UnstructuredAnalysis.dominant_emotion,
+            UnstructuredAnalysis.followup_priority,
+            UnstructuredAnalysis.conversion_probability,
+            UnstructuredAnalysis.trust_score,
+            UnstructuredAnalysis.clarity_score,
+            UnstructuredAnalysis.empathy_score,
+            UnstructuredAnalysis.cooperation_index,
+            UnstructuredAnalysis.interruptions,
+            UnstructuredAnalysis.keywords,
+            UnstructuredAnalysis.pain_points,
+            UnstructuredAnalysis.next_actions,
+        )
+    )).all()
+    total_calls = await db.scalar(select(func.count(CallLog.id))) or 0
+
     # === METRICS ===
-    # Total leads
-    total_leads_result = await db.execute(select(func.count(Lead.id)))
-    total_leads = total_leads_result.scalar() or 0
-    
-    # Active leads
-    active_leads_result = await db.execute(
-        select(func.count(Lead.id)).where(Lead.status == "Active")
-    )
-    active_leads = active_leads_result.scalar() or 0
-    
-    # Hot leads (interest >= 8)
-    hot_leads_result = await db.execute(
-        select(func.count(Lead.id)).where(Lead.interest_level >= 8)
-    )
-    hot_leads = hot_leads_result.scalar() or 0
-    
-    # Average credit score
-    avg_credit_result = await db.execute(
-        select(func.avg(Lead.credit_score)).where(Lead.credit_score.isnot(None))
-    )
-    avg_credit_score = avg_credit_result.scalar() or 0.0
-    
-    # Total calls
-    total_calls_result = await db.execute(select(func.count(CallLog.id)))
-    total_calls = total_calls_result.scalar() or 0
-    
-    # Analyzed calls
-    analyzed_calls_result = await db.execute(
-        select(func.count(func.distinct(UnstructuredAnalysis.call_id)))
-    )
-    analyzed_calls = analyzed_calls_result.scalar() or 0
-    
-    # Average conversion probability
-    avg_conversion_result = await db.execute(
-        select(func.avg(UnstructuredAnalysis.conversion_probability))
-        .where(UnstructuredAnalysis.conversion_probability.isnot(None))
-    )
-    avg_conversion = avg_conversion_result.scalar()
-    
-    # Average trust score
-    avg_trust_result = await db.execute(
-        select(func.avg(UnstructuredAnalysis.trust_score))
-        .where(UnstructuredAnalysis.trust_score.isnot(None))
-    )
-    avg_trust = avg_trust_result.scalar()
-    
-    # Average clarity score
-    avg_clarity_result = await db.execute(
-        select(func.avg(UnstructuredAnalysis.clarity_score))
-        .where(UnstructuredAnalysis.clarity_score.isnot(None))
-    )
-    avg_clarity = avg_clarity_result.scalar()
-    
-    # Average empathy score
-    avg_empathy_result = await db.execute(
-        select(func.avg(UnstructuredAnalysis.empathy_score))
-        .where(UnstructuredAnalysis.empathy_score.isnot(None))
-    )
-    avg_empathy = avg_empathy_result.scalar()
-    
-    # Average cooperation index
-    avg_coop_result = await db.execute(
-        select(func.avg(UnstructuredAnalysis.cooperation_index))
-        .where(UnstructuredAnalysis.cooperation_index.isnot(None))
-    )
-    avg_cooperation = avg_coop_result.scalar()
-    
-    # Average interruptions
-    avg_interruptions_result = await db.execute(
-        select(func.avg(UnstructuredAnalysis.interruptions))
-        .where(UnstructuredAnalysis.interruptions.isnot(None))
-    )
-    avg_interruptions = avg_interruptions_result.scalar()
-    
+    total_leads = len(leads)
+    analyzed_calls = len({a.call_id for a in analyses if a.call_id is not None})
+
     metrics = DashboardMetrics(
         total_leads=total_leads,
-        active_leads=active_leads,
-        hot_leads=hot_leads,
-        avg_credit_score=round(avg_credit_score, 2),
+        active_leads=sum(lead.status == "Active" for lead in leads),
+        hot_leads=sum((lead.interest_level or 0) >= 8 for lead in leads),
+        avg_credit_score=average(lead.credit_score for lead in leads) or 0.0,
         total_calls=total_calls,
         analyzed_calls=analyzed_calls,
-        avg_conversion_probability=round(avg_conversion, 2) if avg_conversion else None,
-        avg_trust_score=round(avg_trust, 2) if avg_trust else None,
-        avg_clarity_score=round(avg_clarity, 2) if avg_clarity else None,
-        avg_empathy_score=round(avg_empathy, 2) if avg_empathy else None,
-        avg_cooperation_index=round(avg_cooperation, 2) if avg_cooperation else None,
-        avg_interruptions=round(avg_interruptions, 2) if avg_interruptions else None
+        avg_conversion_probability=average(a.conversion_probability for a in analyses),
+        avg_trust_score=average(a.trust_score for a in analyses),
+        avg_clarity_score=average(a.clarity_score for a in analyses),
+        avg_empathy_score=average(a.empathy_score for a in analyses),
+        avg_cooperation_index=average(a.cooperation_index for a in analyses),
+        avg_interruptions=average(a.interruptions for a in analyses)
     )
-    
+
     # === ANALYTICS ===
-    # Status distribution
-    status_dist_result = await db.execute(
-        select(Lead.status, func.count(Lead.id).label('count'))
-        .group_by(Lead.status)
-    )
     status_distribution = [
-        StatusDistribution(status=row[0] or "Unknown", count=row[1])
-        for row in status_dist_result.all()
+        StatusDistribution(status=status, count=count)
+        for status, count in count_values(lead.status or "Unknown" for lead in leads)
     ]
-    
-    # Type distribution
-    type_dist_result = await db.execute(
-        select(Lead.lead_type, func.count(Lead.id).label('count'))
-        .group_by(Lead.lead_type)
-    )
     type_distribution = [
-        TypeDistribution(lead_type=row[0] or "Unknown", count=row[1])
-        for row in type_dist_result.all()
+        TypeDistribution(lead_type=lead_type, count=count)
+        for lead_type, count in count_values(lead.lead_type or "Unknown" for lead in leads)
     ]
-    
+
     # Interest level distribution
-    all_leads_result = await db.execute(select(Lead.interest_level))
-    all_interest_levels = [row[0] for row in all_leads_result.all() if row[0] is not None]
-    
+    all_interest_levels = [lead.interest_level for lead in leads if lead.interest_level is not None]
+
     interest_buckets = {"High (8-10)": 0, "Medium (5-7)": 0, "Low (0-4)": 0}
     for level in all_interest_levels:
         if level >= 8:
@@ -160,9 +125,8 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
     ]
     
     # Credit score distribution
-    all_credits_result = await db.execute(select(Lead.credit_score))
-    all_credits = [row[0] for row in all_credits_result.all() if row[0] is not None]
-    
+    all_credits = [lead.credit_score for lead in leads if lead.credit_score is not None]
+
     credit_buckets = {
         "Excellent (750+)": 0,
         "Good (700-749)": 0,
@@ -184,109 +148,43 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
         for k, v in credit_buckets.items() if v > 0
     ]
     
-    # Sentiment distribution
-    sentiment_dist_result = await db.execute(
-        select(UnstructuredAnalysis.sentiment, func.count(UnstructuredAnalysis.id).label('count'))
-        .where(UnstructuredAnalysis.sentiment.isnot(None))
-        .group_by(UnstructuredAnalysis.sentiment)
-    )
     sentiment_distribution = [
-        SentimentDistribution(sentiment=row[0], count=row[1])
-        for row in sentiment_dist_result.all()
+        SentimentDistribution(sentiment=sentiment, count=count)
+        for sentiment, count in count_values(a.sentiment for a in analyses)
     ]
-    
-    # Decision stage distribution with avg conversion probability
-    decision_stage_result = await db.execute(
-        select(
-            UnstructuredAnalysis.decision_stage,
-            func.count(UnstructuredAnalysis.id).label('count'),
-            func.avg(UnstructuredAnalysis.conversion_probability).label('avg_conv')
-        )
-        .where(UnstructuredAnalysis.decision_stage.isnot(None))
-        .group_by(UnstructuredAnalysis.decision_stage)
-    )
     decision_stage_distribution = [
-        DecisionStageDistribution(stage=row[0], count=row[1], avg_conversion_prob=round(row[2], 2) if row[2] else None)
-        for row in decision_stage_result.all()
+        DecisionStageDistribution(
+            stage=stage,
+            count=count,
+            avg_conversion_prob=average(a.conversion_probability for a in analyses if a.decision_stage == stage)
+        )
+        for stage, count in count_values(a.decision_stage for a in analyses)
     ]
-    
-    # Intent strength distribution
-    intent_strength_result = await db.execute(
-        select(UnstructuredAnalysis.intent_strength, func.count(UnstructuredAnalysis.id).label('count'))
-        .where(UnstructuredAnalysis.intent_strength.isnot(None))
-        .group_by(UnstructuredAnalysis.intent_strength)
-    )
     intent_strength_distribution = [
-        IntentStrengthDistribution(strength=row[0], count=row[1])
-        for row in intent_strength_result.all()
+        IntentStrengthDistribution(strength=strength, count=count)
+        for strength, count in count_values(a.intent_strength for a in analyses)
     ]
-    
-    # Dominant emotion distribution
-    emotion_result = await db.execute(
-        select(func.lower(UnstructuredAnalysis.dominant_emotion).label('emotion'), func.count(UnstructuredAnalysis.id).label('count'))
-        .where(UnstructuredAnalysis.dominant_emotion.isnot(None))
-        .group_by(func.lower(UnstructuredAnalysis.dominant_emotion))
-    )
     emotion_distribution = [
-        EmotionDistribution(emotion=row[0].capitalize() if row[0] else None, count=row[1])
-        for row in emotion_result.all()
+        EmotionDistribution(emotion=emotion, count=count)
+        for emotion, count in count_values(a.dominant_emotion.capitalize() for a in analyses if a.dominant_emotion)
     ]
-    
-    # Follow-up priority distribution
-    followup_result = await db.execute(
-        select(UnstructuredAnalysis.followup_priority, func.count(UnstructuredAnalysis.id).label('count'))
-        .where(UnstructuredAnalysis.followup_priority.isnot(None))
-        .group_by(UnstructuredAnalysis.followup_priority)
-    )
     followup_priority_distribution = [
-        FollowUpPriorityDistribution(priority=row[0], count=row[1])
-        for row in followup_result.all()
+        FollowUpPriorityDistribution(priority=priority, count=count)
+        for priority, count in count_values(a.followup_priority for a in analyses)
     ]
-    
-    # Conversion trends (last 30 days)
+
+    # Trends (last 30 days)
     thirty_days_ago = datetime.now() - timedelta(days=30)
-    conversion_trends_result = await db.execute(
-        select(
-            func.date(UnstructuredAnalysis.created_at).label('date'),
-            func.avg(UnstructuredAnalysis.conversion_probability).label('avg_conv'),
-            func.count(UnstructuredAnalysis.id).label('count')
-        )
-        .where(UnstructuredAnalysis.created_at >= thirty_days_ago)
-        .where(UnstructuredAnalysis.conversion_probability.isnot(None))
-        .group_by(func.date(UnstructuredAnalysis.created_at))
-        .order_by(func.date(UnstructuredAnalysis.created_at))
-    )
     conversion_trends = [
-        ConversionTrend(date=str(row[0]), avg_conversion=round(row[1], 2), count=row[2])
-        for row in conversion_trends_result.all()
+        ConversionTrend(date=day, avg_conversion=value, count=count)
+        for day, value, count in daily_averages(analyses, "conversion_probability", thirty_days_ago)
     ]
-    
-    # Trust score trends (last 30 days)
-    trust_trends_result = await db.execute(
-        select(
-            func.date(UnstructuredAnalysis.created_at).label('date'),
-            func.avg(UnstructuredAnalysis.trust_score).label('avg_trust'),
-            func.count(UnstructuredAnalysis.id).label('count')
-        )
-        .where(UnstructuredAnalysis.created_at >= thirty_days_ago)
-        .where(UnstructuredAnalysis.trust_score.isnot(None))
-        .group_by(func.date(UnstructuredAnalysis.created_at))
-        .order_by(func.date(UnstructuredAnalysis.created_at))
-    )
     trust_trends = [
-        TrustTrend(date=str(row[0]), avg_trust=round(row[1], 2), count=row[2])
-        for row in trust_trends_result.all()
+        TrustTrend(date=day, avg_trust=value, count=count)
+        for day, value, count in daily_averages(analyses, "trust_score", thirty_days_ago)
     ]
-    
-    # Risk & Opportunity Matrix
-    # Get all analyses with conversion and trust scores
-    risk_opp_result = await db.execute(
-        select(UnstructuredAnalysis.conversion_probability, UnstructuredAnalysis.trust_score)
-        .where(UnstructuredAnalysis.conversion_probability.isnot(None))
-        .where(UnstructuredAnalysis.trust_score.isnot(None))
-    )
-    risk_opp_data = risk_opp_result.all()
-    
+
+    # Risk & Opportunity Matrix: conversion runs from 0 to 100, trust from 0 to 10
     segments = {
         "hot_prospects": [],  # High conv, high trust
         "risky_opportunities": [],  # High conv, low trust
@@ -294,19 +192,16 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
         "deprioritize": []  # Low conv, low trust
     }
     
-    for row in risk_opp_data:
-        conv = row[0]
-        trust = row[1]
-        
-        if conv >= 0.6 and trust >= 0.6:
-            segments["hot_prospects"].append((conv, trust))
-        elif conv >= 0.6 and trust < 0.6:
-            segments["risky_opportunities"].append((conv, trust))
-        elif conv < 0.6 and trust >= 0.6:
-            segments["nurture_candidates"].append((conv, trust))
+    for a in analyses:
+        conv, trust = a.conversion_probability, a.trust_score
+        if conv is None or trust is None:
+            continue
+        if conv >= 60:
+            segment = "hot_prospects" if trust >= 6 else "risky_opportunities"
         else:
-            segments["deprioritize"].append((conv, trust))
-    
+            segment = "nurture_candidates" if trust >= 6 else "deprioritize"
+        segments[segment].append((conv, trust))
+
     risk_opportunity_matrix = []
     for segment, data in segments.items():
         if data:
@@ -320,14 +215,9 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
             ))
     
     # Top keywords (extract from JSON keywords field)
-    keywords_result = await db.execute(
-        select(UnstructuredAnalysis.keywords)
-        .where(UnstructuredAnalysis.keywords.isnot(None))
-    )
-    
     keyword_freq = {}
-    for row in keywords_result.all():
-        keywords_data = row[0]
+    for a in analyses:
+        keywords_data = a.keywords
         if keywords_data:
             if isinstance(keywords_data, str):
                 try:
@@ -339,8 +229,8 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
                 for kw in keywords_data:
                     if isinstance(kw, str):
                         keyword_freq[kw] = keyword_freq.get(kw, 0) + 1
-                    elif isinstance(kw, dict) and 'word' in kw:
-                        keyword_freq[kw['word']] = keyword_freq.get(kw['word'], 0) + 1
+                    elif isinstance(kw, dict) and 'keyword' in kw:
+                        keyword_freq[kw['keyword']] = keyword_freq.get(kw['keyword'], 0) + 1
     
     top_keywords = [
         TopKeyword(keyword=k, frequency=v)
@@ -348,15 +238,9 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
     ]
     
     # Top pain points
-    pain_points_result = await db.execute(
-        select(UnstructuredAnalysis.pain_points)
-        .where(UnstructuredAnalysis.pain_points.isnot(None))
-        .where(UnstructuredAnalysis.pain_points != '')
-    )
-    
     pain_point_freq = {}
-    for row in pain_points_result.all():
-        pain_text = row[0]
+    for a in analyses:
+        pain_text = a.pain_points
         if pain_text:
             # Simple word extraction
             words = pain_text.lower().split()
@@ -370,15 +254,9 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
     ]
     
     # Next actions distribution
-    next_actions_result = await db.execute(
-        select(UnstructuredAnalysis.next_actions)
-        .where(UnstructuredAnalysis.next_actions.isnot(None))
-        .where(UnstructuredAnalysis.next_actions != '')
-    )
-    
     action_freq = {}
-    for row in next_actions_result.all():
-        action_text = row[0]
+    for a in analyses:
+        action_text = a.next_actions
         if action_text:
             # Extract first sentence/action
             first_action = action_text.split('.')[0].strip()
@@ -409,52 +287,60 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
     )
     
     # === PRIORITY LEADS ===
-    # Get leads sorted by their calculated lead score (from lead_scores table)
-    priority_leads_query = (
+    # One row per lead: its current score and its latest analyzed call
+    ranked_scores = select(
+        LeadScore.lead_id,
+        LeadScore.score,
+        func.row_number().over(
+            partition_by=LeadScore.lead_id,
+            order_by=(LeadScore.version.desc(), LeadScore.id.desc())
+        ).label("position")
+    ).subquery()
+    ranked_analyses = (
         select(
-            Lead, 
-            LeadScore.score,
-            UnstructuredAnalysis.conversion_probability, 
-            UnstructuredAnalysis.trust_score
+            CallLog.lead_id,
+            UnstructuredAnalysis.conversion_probability,
+            UnstructuredAnalysis.trust_score,
+            func.row_number().over(
+                partition_by=CallLog.lead_id,
+                order_by=(CallLog.call_date.desc(), UnstructuredAnalysis.id.desc())
+            ).label("position")
         )
-        .outerjoin(LeadScore, Lead.id == LeadScore.lead_id)
-        .outerjoin(CallLog, Lead.id == CallLog.lead_id)
-        .outerjoin(UnstructuredAnalysis, CallLog.id == UnstructuredAnalysis.call_id)
-        .where(LeadScore.score.isnot(None))
-        .order_by(desc(LeadScore.score))
+        .join(UnstructuredAnalysis, UnstructuredAnalysis.call_id == CallLog.id)
+        .subquery()
+    )
+    priority_result = await db.execute(
+        select(
+            Lead,
+            ranked_scores.c.score,
+            ranked_analyses.c.conversion_probability,
+            ranked_analyses.c.trust_score
+        )
+        .join(ranked_scores, (ranked_scores.c.lead_id == Lead.id) & (ranked_scores.c.position == 1))
+        .outerjoin(ranked_analyses, (ranked_analyses.c.lead_id == Lead.id) & (ranked_analyses.c.position == 1))
+        .order_by(desc(ranked_scores.c.score), Lead.id)
         .limit(10)
     )
-    
-    priority_result = await db.execute(priority_leads_query)
-    priority_rows = priority_result.all()
-    
-    priority_leads = []
-    seen_lead_ids = set()
-    
-    for row in priority_rows:
-        lead = row[0]
-        lead_score = row[1]
-        conversion_prob = row[2]
-        trust_score = row[3]
-        
-        if lead.id not in seen_lead_ids:
-            priority_leads.append(PriorityLead(
-                id=lead.id,
-                name=lead.name,
-                email=lead.email,
-                lead_type=lead.lead_type,
-                status=lead.status,
-                interest_level=lead.interest_level,
-                credit_score=lead.credit_score,
-                lead_score=lead_score,
-                source=lead.source,
-                last_contact_date=lead.last_contact_date,
-                created_at=lead.created_at,
-                conversion_probability=conversion_prob,
-                trust_score=trust_score
-            ))
-            seen_lead_ids.add(lead.id)
-    
+
+    priority_leads = [
+        PriorityLead(
+            id=lead.id,
+            name=lead.name,
+            email=lead.email,
+            lead_type=lead.lead_type,
+            status=lead.status,
+            interest_level=lead.interest_level,
+            credit_score=lead.credit_score,
+            lead_score=lead_score,
+            source=lead.source,
+            last_contact_date=lead.last_contact_date,
+            created_at=lead.created_at,
+            conversion_probability=conversion_prob,
+            trust_score=trust_score
+        )
+        for lead, lead_score, conversion_prob, trust_score in priority_result.all()
+    ]
+
     # === RECENT ACTIVITY ===
     # Get recently created leads
     recent_leads_result = await db.execute(

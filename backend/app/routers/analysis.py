@@ -3,7 +3,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.models.call_log import CallLog
-from app.models.lead_score import LeadScore
 from app.models.lead import Lead
 from app.services.transcription_analyzer_langchain import analyze_transcription_gemini
 from app.services.lead_scorer import calculate_lead_score
@@ -58,27 +57,14 @@ async def calculate_score(lead_id: int, db: AsyncSession = Depends(get_db)):
 
     print(f"[DEBUG] 🧮 Lead score calculation result: {result}")
 
-    # Step 3: Save or update LeadScore entry
-    new_score = LeadScore(
-        lead_id=lead_id,
-        officer_id=result.get("officer_id", None),
-        score=result.get("score", 0.0),
-        reason=result.get("reason", "Calculated from structured and unstructured data")
-    )
-
-    db.add(new_score)
-    await db.commit()
-    await db.refresh(new_score)
-    print(f"[DEBUG] ✅ LeadScore saved successfully! ID={new_score.id}, Score={new_score.score}")
-
-    # Step 4: Return response
+    # Step 3: Return response (the scorer has already saved the score)
     response = {
         "message": "✅ Lead score calculated and saved successfully",
         "data": {
             "lead_id": lead_id,
-            "score": new_score.score,
-            "reason": new_score.reason,
-            "lead_score_id": new_score.id
+            "score": result["score"],
+            "reason": result["reason"],
+            "lead_score_id": result["lead_score_id"]
         }
     }
 

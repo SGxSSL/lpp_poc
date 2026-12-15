@@ -1,6 +1,8 @@
 "use client";
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import { LoadError, PageLoading } from '@/components/PageState';
+import { useLoad } from '@/lib/useLoad';
 import { getOfficers } from '@/services/officerService';
 import { ChevronDown, ChevronUp, Search } from 'lucide-react';
 
@@ -10,27 +12,10 @@ export default function OfficersPage() {
     if (!direction) return null;
     return direction === 'asc' ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />;
   };
-  const [officers, setOfficers] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const { data: officers, loading, error, retry } = useLoad(getOfficers);
   const [sortConfig, setSortConfig] = useState({ key: null, direction: 'asc' });
   const [searchTerm, setSearchTerm] = useState('');
 
-  useEffect(() => {
-    fetchOfficers();
-  }, []);
-
-  const fetchOfficers = async () => {
-    try {
-      const data = await getOfficers();
-      setOfficers(data);
-      setError(null);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
   const handleSort = (key) => {
     let direction = 'asc';
     if (sortConfig.key === key && sortConfig.direction === 'asc') {
@@ -56,10 +41,25 @@ export default function OfficersPage() {
   const getFilteredOfficers = () => {
     return getSortedOfficers().filter(officer => 
       Object.values(officer).some(value => 
-        String(value).toLowerCase().includes(searchTerm.toLowerCase())
+        String(value).toLowerCase().includes(searchTerm.trim().toLowerCase())
       )
     );
   };
+
+  if (loading) {
+    return <PageLoading title="Officers" label="Loading officers..." />;
+  }
+
+  if (error) {
+    return (
+      <div className="space-y-6">
+        <h1 className="text-2xl font-semibold text-gray-900">Officers</h1>
+        <LoadError message={error.message} onRetry={retry} />
+      </div>
+    );
+  }
+
+  const filteredOfficers = getFilteredOfficers();
 
   return (
     <div>
@@ -77,16 +77,6 @@ export default function OfficersPage() {
         </div>
       </div>
 
-      {loading ? (
-        <div className="text-center py-10">
-          <div className="animate-spin rounded-full h-10 w-10 border-t-2 border-b-2 border-indigo-500 mx-auto"></div>
-          <p className="mt-3 text-gray-600">Loading officers...</p>
-        </div>
-      ) : error ? (
-        <div className="bg-red-50 border border-red-200 rounded-md p-4 text-red-600">
-          Error loading officers: {error}
-        </div>
-      ) : (
         <div className="bg-white rounded-lg shadow ">
           <div className='overflow-auto h-[80vh] '>
             <table className="min-w-full divide-y  divide-gray-200">
@@ -114,7 +104,7 @@ export default function OfficersPage() {
                 </tr>
               </thead>
               <tbody className="bg-white divide-y divide-gray-200">
-                {getFilteredOfficers().map((officer) => (
+                {filteredOfficers.map((officer) => (
                   <tr key={officer.id} className="hover:bg-gray-50">
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
                       {officer.id}
@@ -129,7 +119,7 @@ export default function OfficersPage() {
                       {officer.specialty || 'N/A'}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                      {officer.experience_years || 0}
+                      {officer.experience_years ?? 'N/A'}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                       {new Date(officer.created_at).toLocaleDateString()}
@@ -138,9 +128,27 @@ export default function OfficersPage() {
                 ))}
               </tbody>
             </table>
+            {filteredOfficers.length === 0 && (
+              <div role="status" className="p-6 text-center text-sm text-gray-600">
+                {officers.length === 0 ? (
+                  <p>No officers yet. They will appear here once they are added.</p>
+                ) : (
+                  <>
+                    <p className="wrap-anywhere">
+                      No officers match &ldquo;{searchTerm.trim()}&rdquo;.
+                    </p>
+                    <button
+                      onClick={() => setSearchTerm('')}
+                      className="mt-2 px-3 py-2 font-medium text-indigo-700 hover:text-indigo-900"
+                    >
+                      Clear search
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         </div>
-      )}
     </div>
   );
 }

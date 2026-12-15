@@ -22,3 +22,5 @@ Thumbs.db
 
 # Local development
 *.local
+.neon
+node_modules/

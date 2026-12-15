@@ -16,10 +16,13 @@ if config.config_file_name is not None:
 # ---------------------------------------------------------
 # Import Base and Models
 # ---------------------------------------------------------
-from app.core.database import Base
+from app.core.database import Base, DATABASE_URL
 from app.models import *  # imports all models so Alembic can detect them
 
 target_metadata = Base.metadata
+
+# Same database as the app. Alembic treats a single % as special.
+config.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
 
 # ---------------------------------------------------------
 # Run Migrations in Offline Mode
