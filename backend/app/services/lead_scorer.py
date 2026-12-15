@@ -6,62 +6,41 @@ from app.models.call_log import CallLog
 from app.models.unstructured_analysis import UnstructuredAnalysis
 from app.models.lead_score import LeadScore
 
-# The most each part of the formula can add: credit 10, interest 10, duration 5,
-# status 5, sentiment 10, clarity 10, empathy 10, cooperation 10, conversion 40, intent 15
-MAX_POINTS = 125
+HOT_SCORE = 70
+WARM_SCORE = 40
+
+
+def priority_for(score):
+    """The only definition of hot, warm and cold. None means not scored yet."""
+    if score is None:
+        return None
+    return "hot" if score >= HOT_SCORE else "warm" if score >= WARM_SCORE else "cold"
+
+
+def score_factors(lead: Lead, call: CallLog, analysis: UnstructuredAnalysis):
+    """The scoring formula as (label, points, most points possible)."""
+    sentiment = {"positive": 10, "neutral": 5, "negative": -5}.get((analysis.sentiment or "").lower(), 0)
+    intent = {"strong": 15, "moderate": 7, "weak": 0}.get((analysis.intent_strength or "").lower(), 0)
+    return [
+        ("Chance to convert", (analysis.conversion_probability or 0) * 0.4, 40),
+        ("Intent to buy", intent, 15),
+        ("Credit score", (lead.credit_score or 0) / 850 * 10, 10),
+        ("Interest level", lead.interest_level or 0, 10),
+        ("Mood of the call", sentiment, 10),
+        ("Clarity", analysis.clarity_score or 0, 10),
+        ("Empathy", analysis.empathy_score or 0, 10),
+        ("Cooperation", (analysis.cooperation_index or 0) * 10, 10),
+        ("Call length", 5 if (call.duration_minutes or 0) > 10 else 2, 5),
+        ("Lead status", 5 if (lead.status or "").lower() in ("qualified", "active") else 0, 5),
+    ]
 
 
 def compute_score(lead: Lead, call: CallLog, analysis: UnstructuredAnalysis):
-    """The scoring formula. Returns (score from 0 to 100, reason) and saves nothing."""
-    # -----------------------------
-    # 1️⃣ Structured data weights
-    # -----------------------------
-    credit_score_factor = (lead.credit_score or 0) / 850 * 10
-    interest_factor = (lead.interest_level or 0)  # Already 0-10 scale
-    duration_factor = 5 if (call.duration_minutes or 0) > 10 else 2
-    status_bonus = 5 if lead.status and lead.status.lower() in ["qualified", "active"] else 0
-
-    print(f"[DEBUG] 📊 Structured weights: credit={credit_score_factor}, interest={interest_factor}, "
-          f"duration={duration_factor}, status_bonus={status_bonus}")
-
-    # -----------------------------
-    # 2️⃣ Unstructured data weights
-    # -----------------------------
-    sentiment_map = {"positive": 10, "neutral": 5, "negative": -5}
-    sentiment_factor = sentiment_map.get((analysis.sentiment or "").lower(), 0)
-    clarity_factor = (analysis.clarity_score or 0)
-    empathy_factor = (analysis.empathy_score or 0)
-    cooperation_factor = (analysis.cooperation_index or 0) * 10
-    conversion_prob = (analysis.conversion_probability or 0) * 0.4
-
-    intent_strength = {
-        "strong": 15,
-        "moderate": 7,
-        "weak": 0
-    }.get((analysis.intent_strength or "").lower(), 0)
-
-    print(f"[DEBUG] 💬 Unstructured factors: sentiment={sentiment_factor}, clarity={clarity_factor}, "
-          f"empathy={empathy_factor}, cooperation={cooperation_factor}, "
-          f"conversion_prob={conversion_prob}, intent_strength={intent_strength}")
-
-    # -----------------------------
-    # 3️⃣ Final Score Computation
-    # -----------------------------
-    points = (
-        credit_score_factor +
-        interest_factor +
-        duration_factor +
-        status_bonus +
-        sentiment_factor +
-        clarity_factor +
-        empathy_factor +
-        cooperation_factor +
-        conversion_prob +
-        intent_strength
-    )
-
-    score = max(0, min(100, round(points / MAX_POINTS * 100, 2)))
-    print(f"[DEBUG] 🧾 Final Computed Score: {score}")
+    """Returns (score from 0 to 100, reason) and saves nothing."""
+    factors = score_factors(lead, call, analysis)
+    points = sum(factor[1] for factor in factors)
+    most = sum(factor[2] for factor in factors)
+    score = max(0, min(100, round(points / most * 100, 2)))
 
     reason = (
         f"Calculated from intent={analysis.intent_strength}, "
@@ -101,8 +80,6 @@ async def calculate_lead_score(lead_id: int, db: AsyncSession):
     if not lead:
         print(f"[DEBUG] ❌ No lead found for ID={lead_id}")
         return {"error": "Lead not found."}
-
-    print(f"[DEBUG] 🎯 Found Lead: {lead.name}, Credit Score={lead.credit_score}, Status={lead.status}")
 
     score, reason = compute_score(lead, call, analysis)
 

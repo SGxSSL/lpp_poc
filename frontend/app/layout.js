@@ -1,32 +1,28 @@
-import { Geist, Geist_Mono } from "next/font/google";
+import { Bricolage_Grotesque, Geist } from "next/font/google";
 import "./globals.css";
 import Sidebar from "@/components/Sidebar";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
+const geist = Geist({ variable: "--font-geist", subsets: ["latin"] });
+const bricolage = Bricolage_Grotesque({ variable: "--font-bricolage", subsets: ["latin"] });
 
 export const metadata = {
-  title: "AI Lead Prioritization Dashboard",
-  description: "AI-powered CRM for lead insights and prioritization",
+  title: { default: "Call list | AI CRM", template: "%s | AI CRM" },
+  description: "Shows loan officers which lead to call next, and why.",
 };
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en">
-      <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased bg-gray-50 text-gray-900`}
-      >
-        {/* Wrap the sidebar and content inside a flex container */}
-        <div className="flex min-h-screen">
+    <html lang="en" className={`${geist.variable} ${bricolage.variable}`}>
+      <body className="bg-canvas font-sans text-ink antialiased">
+        <a
+          href="#main"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:bg-surface focus:px-4 focus:py-2"
+        >
+          Skip to content
+        </a>
+        <div className="lg:flex">
           <Sidebar />
-          <main className="flex-1 p-6 md:ml-[280px] transition-all duration-300">
+          <main id="main" tabIndex={-1} className="min-w-0 flex-1 px-4 py-6 outline-none sm:px-6 lg:px-8">
             {children}
           </main>
         </div>

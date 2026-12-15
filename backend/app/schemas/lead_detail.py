@@ -77,6 +77,11 @@ class CallLogBase(BaseModel):
     class Config:
         from_attributes = True
 
+class ScoreFactor(BaseModel):
+    label: str
+    points: float
+    most: int
+
 class LeadDetailResponse(BaseModel):
     id: int
     name: Optional[str] = None
@@ -90,6 +95,9 @@ class LeadDetailResponse(BaseModel):
     lead_type: Optional[str] = None
     created_at: datetime
     call_logs: List[CallLogBase] = []
+    lead_score: Optional[float] = None
+    priority: Optional[str] = None
+    score_breakdown: List[ScoreFactor] = []
 
     class Config:
         from_attributes = True

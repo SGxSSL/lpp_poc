@@ -14,12 +14,12 @@ from sqlalchemy.orm import Session
 
 import app.models  # noqa: F401  (registers every table)
 from app.core.database import Base
-from app.models import CallLog, Lead, LeadScore, UnstructuredAnalysis
+from app.models import CallLog, Lead, LeadScore, Officer, UnstructuredAnalysis
 from app.routers.analysis import calculate_score
-from app.routers.dashboard_router import get_dashboard_data
-from app.routers.lead_router import analyze_lead, get_lead_score_history
-from app.services.lead_scorer import compute_score
-from app.services.transcript_metrics_calculator import calculate_transcript_metrics
+from app.routers.dashboard_router import get_call_list, get_dashboard_data
+from app.routers.lead_router import analyze_lead, get_lead_details, get_lead_score_history, get_leads
+from app.schemas.lead import LeadListItem
+from app.services.lead_scorer import compute_score, priority_for
 
 
 class FakeAsyncSession:
@@ -95,13 +95,12 @@ class LeadScoringTest(unittest.IsolatedAsyncioTestCase):
         self.db.session.commit()
         self.assertGreater((await calculate_score(1, self.db))["data"]["score"], 0)
 
-    async def test_dashboard_sorts_calls_into_segments_and_counts_keywords(self):
+    async def test_dashboard_sorts_calls_into_segments(self):
         self.add_lead(1)
         for call_id, (conversion, trust) in enumerate([(80, 8), (80, 3), (20, 8), (20, 3)], 11):
             self.db.add(CallLog(id=call_id, lead_id=1))
-            keywords = calculate_transcript_metrics("Agent: mortgage\nCustomer: mortgage")["keywords"]
             self.db.add(UnstructuredAnalysis(
-                call_id=call_id, conversion_probability=conversion, trust_score=trust, keywords=keywords
+                call_id=call_id, conversion_probability=conversion, trust_score=trust
             ))
         self.db.session.commit()
         analytics = (await get_dashboard_data(self.db)).analytics
@@ -110,7 +109,6 @@ class LeadScoringTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(counts, {
             "hot_prospects": 1, "risky_opportunities": 1, "nurture_candidates": 1, "deprioritize": 2,
         })
-        self.assertEqual([(k.keyword, k.frequency) for k in analytics.top_keywords], [("mortgage", 4)])
 
     async def test_each_scoring_adds_one_version_and_keeps_the_old_ones(self):
         self.add_lead(1)
@@ -129,21 +127,52 @@ class LeadScoringTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(second["score_value"], first["score_value"])
         self.assertEqual(second["score_version"], 2)
 
-    async def test_priority_list_shows_each_lead_once_with_current_values(self):
-        for lead_id in range(1, 13):
+    async def test_call_list_shows_open_leads_once_with_current_values(self):
+        for lead_id in range(1, 14):
             self.add_lead(lead_id)
-            self.add_call(lead_id * 10 + 1, lead_id, day=2, conversion=lead_id)
-            for version, score in [(1, 99), (2, lead_id)]:
+            self.add_call(lead_id * 10 + 1, lead_id, day=2)
+            for version, score in [(1, 99), (2, lead_id + 60)]:
                 self.db.add(LeadScore(lead_id=lead_id, version=version, score=score))
+        self.db.session.get(Lead, 13).status = "Closed"  # best score, but finished
+        self.db.session.get(UnstructuredAnalysis, 24).next_actions = "Send the form"  # latest call of lead 12
         self.db.session.commit()
 
-        leads = (await get_dashboard_data(self.db)).priority_leads
+        result = await get_call_list(self.db)
         self.assertEqual(
-            [(p.id, p.lead_score, p.conversion_probability, p.trust_score) for p in leads],
-            [(n, n, n, 2) for n in range(12, 2, -1)],
+            [(lead.id, lead.lead_score, lead.priority) for lead in result.priority_leads],
+            [(n, n + 60, "hot" if n >= 10 else "warm") for n in range(12, 2, -1)],
         )
+        self.assertEqual(result.priority_leads[0].next_actions, "Send the form")
+        self.assertEqual((result.summary.total_leads, result.summary.hot_leads, result.summary.leads_waiting), (13, 4, 0))
         for statement in self.db.statements:
             statement.compile(dialect=postgresql.dialect())
+
+    async def test_lead_list_has_score_officer_and_waiting_calls(self):
+        self.db.add(Officer(id=1, name="First"))
+        self.db.add(Officer(id=2, name="Latest"))
+        self.add_lead(1)
+        self.db.add(CallLog(id=11, lead_id=1, officer_id=2, call_date=datetime(2026, 1, 3), transcription="Agent: hi"))
+        self.db.add(CallLog(id=12, lead_id=1, officer_id=1, call_date=datetime(2026, 1, 2)))  # nothing to analyze
+        self.db.add(Lead(id=2, name="No calls"))
+        self.db.add(LeadScore(lead_id=1, version=1, score=39.99))
+        self.db.session.commit()
+        items = [LeadListItem.model_validate(row, from_attributes=True) for row in await get_leads(self.db)]
+        self.assertEqual(
+            [(i.id, i.lead_score, i.priority, i.officer_name, i.calls_waiting) for i in items],
+            [(1, 39.99, "cold", "Latest", 1), (2, None, None, None, 0)],
+        )
+
+    async def test_breakdown_is_shown_only_while_it_explains_the_saved_score(self):
+        self.add_lead(1)
+        await calculate_score(1, self.db)
+        detail = await get_lead_details(1, self.db)
+        points = sum(factor.points for factor in detail.score_breakdown)
+        self.assertAlmostEqual(points / 125 * 100, detail.lead_score, places=1)
+        self.assertEqual(detail.priority, priority_for(detail.lead_score))
+
+        self.db.session.get(Lead, 1).credit_score = 800
+        self.db.session.commit()
+        self.assertEqual((await get_lead_details(1, self.db)).score_breakdown, [])
 
 
 if __name__ == "__main__":

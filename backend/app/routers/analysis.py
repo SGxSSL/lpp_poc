@@ -42,7 +42,6 @@ async def calculate_score(lead_id: int, db: AsyncSession = Depends(get_db)):
     if not lead:
         print(f"[DEBUG] ❌ Lead not found: lead_id={lead_id}")
         raise HTTPException(status_code=404, detail="Lead not found")
-    print(f"[DEBUG] ✅ Lead found: {lead.name}, credit_score={lead.credit_score}, status={lead.status}")
 
     # Step 2: Compute score via logic
     try:

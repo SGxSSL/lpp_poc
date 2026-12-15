@@ -2,19 +2,19 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.core.database import get_db
-from app.schemas.lead import LeadOut, LeadCreate, LeadUpdate
-from app.schemas.lead_detail import LeadDetailResponse
+from app.schemas.lead import LeadOut, LeadListItem, LeadCreate, LeadUpdate
+from app.schemas.lead_detail import LeadDetailResponse, ScoreFactor
 from app.crud import lead_crud
 from app.models.unstructured_analysis import UnstructuredAnalysis
 from app.models.lead_score import LeadScore
 from app.services.transcription_analyzer_langchain import analyze_transcription_gemini
-from app.services.lead_scorer import calculate_lead_score
+from app.services.lead_scorer import calculate_lead_score, compute_score, priority_for, score_factors
 import logging
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/leads", tags=["Leads"])
 
-@router.get("/", response_model=list[LeadOut])
+@router.get("/", response_model=list[LeadListItem])
 async def get_leads(db: AsyncSession = Depends(get_db)):
     return await lead_crud.get_all_leads(db)
 
@@ -36,8 +36,27 @@ async def get_lead_details(lead_id: int, db: AsyncSession = Depends(get_db)):
     lead = await lead_crud.get_lead_with_details(db, lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
-    
-    return lead
+
+    detail = LeadDetailResponse.model_validate(lead)
+    detail.lead_score = await db.scalar(
+        select(LeadScore.score)
+        .where(LeadScore.lead_id == lead_id)
+        .order_by(LeadScore.version.desc(), LeadScore.id.desc())
+        .limit(1)
+    )
+    detail.priority = priority_for(detail.lead_score)
+
+    analyzed = [call for call in lead.call_logs if call.unstructured_analyses]
+    if analyzed and detail.lead_score is not None:
+        call = max(analyzed, key=lambda call: call.call_date)
+        analysis = max(call.unstructured_analyses, key=lambda analysis: analysis.id)
+        # The lead can change after it was scored, and then today's parts would not explain the saved score
+        if abs(compute_score(lead, call, analysis)[0] - detail.lead_score) < 0.1:
+            detail.score_breakdown = [
+                ScoreFactor(label=label, points=points, most=most)
+                for label, points, most in score_factors(lead, call, analysis)
+            ]
+    return detail
 
 
 @router.post("/{lead_id}/analyze")

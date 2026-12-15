@@ -10,7 +10,7 @@ DATABASE_URL = os.getenv("SUPABASE_DB_URL")
 
 engine = create_async_engine(
     DATABASE_URL,
-    echo=True,  # Logs SQL queries, good for debugging
+    echo=os.getenv("SQL_ECHO") == "1",  # Off by default: the log would contain customer details
     pool_pre_ping=True,  # Neon closes idle connections when it sleeps
 )
 

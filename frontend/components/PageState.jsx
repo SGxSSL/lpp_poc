@@ -1,22 +1,21 @@
 import { AlertCircle } from "lucide-react";
+import { Button, PageHeader } from "@/components/ui";
 
 export function PageLoading({ title, label }) {
   return (
     <div className="space-y-6">
       {title ? (
-        <h1 className="text-2xl font-bold text-gray-800">{title}</h1>
+        <PageHeader title={title} />
       ) : (
-        <div className="h-8 w-64 rounded bg-gray-200 animate-pulse motion-reduce:animate-none" />
+        <div className="h-9 w-64 animate-pulse rounded bg-line motion-reduce:animate-none" />
       )}
-      <p role="status" className="text-sm text-gray-600">
+      <p role="status" className="sr-only">
         {label}
       </p>
-      <div
-        aria-hidden="true"
-        className="space-y-4 animate-pulse motion-reduce:animate-none"
-      >
-        <div className="h-24 rounded-xl bg-gray-200" />
-        <div className="h-96 rounded-xl bg-gray-200" />
+      <div aria-hidden="true" className="animate-pulse space-y-3 motion-reduce:animate-none">
+        {Array.from({ length: 7 }, (_, i) => (
+          <div key={i} className="h-16 rounded-lg bg-line/70" />
+        ))}
       </div>
     </div>
   );
@@ -25,25 +24,24 @@ export function PageLoading({ title, label }) {
 // Stays inside the page, so the title and menu remain in place.
 export function LoadError({ message, onRetry, children }) {
   return (
-    <div
-      role="alert"
-      className="flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4"
-    >
-      <AlertCircle className="w-5 h-5 mt-0.5 shrink-0 text-red-700" />
+    <div role="alert" className="flex items-start gap-3 rounded-lg border border-bad/30 bg-bad-tint p-4">
+      <AlertCircle className="mt-0.5 size-5 shrink-0 text-bad" aria-hidden="true" />
       <div>
-        <p className="text-sm text-red-900">{message}</p>
+        <p className="text-sm text-ink">{message}</p>
         <div className="mt-3 flex flex-wrap gap-3 empty:hidden">
-          {onRetry && (
-            <button
-              onClick={onRetry}
-              className="px-4 py-2 text-sm font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700"
-            >
-              Try again
-            </button>
-          )}
+          {onRetry && <Button onClick={onRetry}>Try again</Button>}
           {children}
         </div>
       </div>
+    </div>
+  );
+}
+
+export function PageError({ title, error, retry }) {
+  return (
+    <div className="space-y-6">
+      <PageHeader title={title} />
+      <LoadError message={error.message} onRetry={retry} />
     </div>
   );
 }

@@ -1,27 +1,32 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import func, desc
+from sqlalchemy import func, or_
 from app.core.database import get_db
 from app.schemas.dashboard import (
     DashboardResponse, DashboardMetrics, DashboardAnalytics,
+    CallListResponse, CallListSummary, PriorityDistribution,
     StatusDistribution, TypeDistribution, InterestDistribution,
-    CreditScoreDistribution, SentimentDistribution, PriorityLead, RecentActivity,
+    CreditScoreDistribution, SentimentDistribution, PriorityLead,
     DecisionStageDistribution, IntentStrengthDistribution, EmotionDistribution,
     FollowUpPriorityDistribution, ConversionTrend, TrustTrend, RiskOpportunitySegment,
-    TopKeyword, TopPainPoint, NextActionDistribution
+    TopPainPoint,
 )
 from app.models.lead import Lead
 from app.models.call_log import CallLog
 from app.models.unstructured_analysis import UnstructuredAnalysis
-from app.models.lead_score import LeadScore
+from app.crud.lead_crud import lead_rows
+from app.services.lead_scorer import HOT_SCORE, priority_for
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 import logging
-import json
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
+
+
+# Nobody should call a finished lead. The status is free text, so the usual words are listed here
+CLOSED_STATUSES = ("closed", "won", "lost", "converted", "rejected", "disbursed")
 
 
 def average(values):
@@ -30,8 +35,11 @@ def average(values):
     return round(sum(measured) / len(measured), 2) if measured else None
 
 
-def count_values(values):
-    return Counter(value for value in values if value is not None).items()
+def count_values(values, order=()):
+    """(value, count) pairs: in the given order if there is one, then the most common first."""
+    counts = Counter(value for value in values if value is not None)
+    rank = {value: position for position, value in enumerate(order)}
+    return sorted(counts.items(), key=lambda item: (rank.get(item[0].lower(), len(rank)), -item[1]))
 
 
 def daily_averages(analyses, field, since):
@@ -44,17 +52,60 @@ def daily_averages(analyses, field, since):
     return [(day, average(values), len(values)) for day, values in sorted(days.items())]
 
 
+@router.get("/call-list", response_model=CallListResponse)
+async def get_call_list(db: AsyncSession = Depends(get_db)):
+    """The open leads to call first, each with the advice from its latest analyzed call."""
+    rows = lead_rows().subquery()
+    total, active, hot, waiting = (await db.execute(
+        select(
+            func.count(),
+            func.count().filter(rows.c.status == "Active"),
+            func.count().filter(rows.c.lead_score >= HOT_SCORE),
+            func.count().filter(rows.c.calls_waiting > 0),
+        ).select_from(rows)
+    )).one()
+
+    advice = (
+        select(
+            CallLog.lead_id,
+            UnstructuredAnalysis.next_actions,
+            UnstructuredAnalysis.objections,
+            UnstructuredAnalysis.pain_points,
+            func.row_number().over(
+                partition_by=CallLog.lead_id,
+                order_by=(CallLog.call_date.desc(), UnstructuredAnalysis.id.desc())
+            ).label("position")
+        )
+        .join(UnstructuredAnalysis, UnstructuredAnalysis.call_id == CallLog.id)
+        .subquery()
+    )
+    priority_leads = (await db.execute(
+        select(rows, advice.c.next_actions, advice.c.objections, advice.c.pain_points)
+        .outerjoin(advice, (advice.c.lead_id == rows.c.id) & (advice.c.position == 1))
+        .where(
+            rows.c.lead_score.is_not(None),
+            or_(rows.c.status.is_(None), func.lower(rows.c.status).not_in(CLOSED_STATUSES)),
+        )
+        .order_by(rows.c.lead_score.desc(), rows.c.id)
+        .limit(10)
+    )).all()
+
+    return CallListResponse(
+        summary=CallListSummary(total_leads=total, active_leads=active, hot_leads=hot, leads_waiting=waiting),
+        priority_leads=[PriorityLead.model_validate(lead, from_attributes=True) for lead in priority_leads],
+    )
+
+
 @router.get("/", response_model=DashboardResponse)
 async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
-    """
-    Comprehensive dashboard endpoint that returns all analytics and metrics.
-    """
+    """Counts, averages and trends for the Reports page."""
     logger.info("📊 Fetching dashboard data")
     
     # Each request to the database takes a noticeable time, so the rows are read once and counted here
     # shortcut: reads every analysis on each load, move the counting into SQL at around 50,000 calls
+    rows = lead_rows().subquery()
     leads = (await db.execute(
-        select(Lead.status, Lead.lead_type, Lead.interest_level, Lead.credit_score)
+        select(rows.c.status, rows.c.lead_type, rows.c.interest_level, rows.c.credit_score, rows.c.lead_score)
     )).all()
     analyses = (await db.execute(
         select(
@@ -71,9 +122,7 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
             UnstructuredAnalysis.empathy_score,
             UnstructuredAnalysis.cooperation_index,
             UnstructuredAnalysis.interruptions,
-            UnstructuredAnalysis.keywords,
             UnstructuredAnalysis.pain_points,
-            UnstructuredAnalysis.next_actions,
         )
     )).all()
     total_calls = await db.scalar(select(func.count(CallLog.id))) or 0
@@ -85,7 +134,6 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
     metrics = DashboardMetrics(
         total_leads=total_leads,
         active_leads=sum(lead.status == "Active" for lead in leads),
-        hot_leads=sum((lead.interest_level or 0) >= 8 for lead in leads),
         avg_credit_score=average(lead.credit_score for lead in leads) or 0.0,
         total_calls=total_calls,
         analyzed_calls=analyzed_calls,
@@ -98,6 +146,11 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
     )
 
     # === ANALYTICS ===
+    priorities = Counter(priority_for(lead.lead_score) for lead in leads)
+    priority_distribution = [
+        PriorityDistribution(priority=priority, count=priorities[priority])
+        for priority in ("hot", "warm", "cold", None) if priorities[priority]
+    ]
     status_distribution = [
         StatusDistribution(status=status, count=count)
         for status, count in count_values(lead.status or "Unknown" for lead in leads)
@@ -150,7 +203,7 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
     
     sentiment_distribution = [
         SentimentDistribution(sentiment=sentiment, count=count)
-        for sentiment, count in count_values(a.sentiment for a in analyses)
+        for sentiment, count in count_values((a.sentiment for a in analyses), ("positive", "neutral", "negative"))
     ]
     decision_stage_distribution = [
         DecisionStageDistribution(
@@ -158,11 +211,11 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
             count=count,
             avg_conversion_prob=average(a.conversion_probability for a in analyses if a.decision_stage == stage)
         )
-        for stage, count in count_values(a.decision_stage for a in analyses)
+        for stage, count in count_values((a.decision_stage for a in analyses), ("awareness", "consideration", "decision", "action"))
     ]
     intent_strength_distribution = [
         IntentStrengthDistribution(strength=strength, count=count)
-        for strength, count in count_values(a.intent_strength for a in analyses)
+        for strength, count in count_values((a.intent_strength for a in analyses), ("strong", "moderate", "weak"))
     ]
     emotion_distribution = [
         EmotionDistribution(emotion=emotion, count=count)
@@ -170,7 +223,7 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
     ]
     followup_priority_distribution = [
         FollowUpPriorityDistribution(priority=priority, count=count)
-        for priority, count in count_values(a.followup_priority for a in analyses)
+        for priority, count in count_values((a.followup_priority for a in analyses), ("high", "medium", "low"))
     ]
 
     # Trends (last 30 days)
@@ -214,61 +267,14 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
                 avg_trust=round(avg_trust, 2)
             ))
     
-    # Top keywords (extract from JSON keywords field)
-    keyword_freq = {}
-    for a in analyses:
-        keywords_data = a.keywords
-        if keywords_data:
-            if isinstance(keywords_data, str):
-                try:
-                    keywords_data = json.loads(keywords_data)
-                except:
-                    continue
-            
-            if isinstance(keywords_data, list):
-                for kw in keywords_data:
-                    if isinstance(kw, str):
-                        keyword_freq[kw] = keyword_freq.get(kw, 0) + 1
-                    elif isinstance(kw, dict) and 'keyword' in kw:
-                        keyword_freq[kw['keyword']] = keyword_freq.get(kw['keyword'], 0) + 1
-    
-    top_keywords = [
-        TopKeyword(keyword=k, frequency=v)
-        for k, v in sorted(keyword_freq.items(), key=lambda x: x[1], reverse=True)[:10]
-    ]
-    
-    # Top pain points
-    pain_point_freq = {}
-    for a in analyses:
-        pain_text = a.pain_points
-        if pain_text:
-            # Simple word extraction
-            words = pain_text.lower().split()
-            for word in words:
-                if len(word) > 4:  # Only meaningful words
-                    pain_point_freq[word] = pain_point_freq.get(word, 0) + 1
-    
+    # shortcut: only identical sentences are counted together, group by meaning once real calls word them differently
     top_pain_points = [
-        TopPainPoint(pain_point=k, frequency=v)
-        for k, v in sorted(pain_point_freq.items(), key=lambda x: x[1], reverse=True)[:10]
+        TopPainPoint(pain_point=pain_point, frequency=count)
+        for pain_point, count in count_values(a.pain_points.strip() for a in analyses if a.pain_points)[:10]
     ]
-    
-    # Next actions distribution
-    action_freq = {}
-    for a in analyses:
-        action_text = a.next_actions
-        if action_text:
-            # Extract first sentence/action
-            first_action = action_text.split('.')[0].strip()
-            if first_action:
-                action_freq[first_action] = action_freq.get(first_action, 0) + 1
-    
-    next_actions = [
-        NextActionDistribution(action=k, count=v)
-        for k, v in sorted(action_freq.items(), key=lambda x: x[1], reverse=True)[:10]
-    ]
-    
+
     analytics = DashboardAnalytics(
+        priority_distribution=priority_distribution,
         status_distribution=status_distribution,
         type_distribution=type_distribution,
         interest_distribution=interest_distribution,
@@ -281,94 +287,12 @@ async def get_dashboard_data(db: AsyncSession = Depends(get_db)):
         conversion_trends=conversion_trends,
         trust_trends=trust_trends,
         risk_opportunity_matrix=risk_opportunity_matrix,
-        top_keywords=top_keywords,
         top_pain_points=top_pain_points,
-        next_actions=next_actions
     )
-    
-    # === PRIORITY LEADS ===
-    # One row per lead: its current score and its latest analyzed call
-    ranked_scores = select(
-        LeadScore.lead_id,
-        LeadScore.score,
-        func.row_number().over(
-            partition_by=LeadScore.lead_id,
-            order_by=(LeadScore.version.desc(), LeadScore.id.desc())
-        ).label("position")
-    ).subquery()
-    ranked_analyses = (
-        select(
-            CallLog.lead_id,
-            UnstructuredAnalysis.conversion_probability,
-            UnstructuredAnalysis.trust_score,
-            func.row_number().over(
-                partition_by=CallLog.lead_id,
-                order_by=(CallLog.call_date.desc(), UnstructuredAnalysis.id.desc())
-            ).label("position")
-        )
-        .join(UnstructuredAnalysis, UnstructuredAnalysis.call_id == CallLog.id)
-        .subquery()
-    )
-    priority_result = await db.execute(
-        select(
-            Lead,
-            ranked_scores.c.score,
-            ranked_analyses.c.conversion_probability,
-            ranked_analyses.c.trust_score
-        )
-        .join(ranked_scores, (ranked_scores.c.lead_id == Lead.id) & (ranked_scores.c.position == 1))
-        .outerjoin(ranked_analyses, (ranked_analyses.c.lead_id == Lead.id) & (ranked_analyses.c.position == 1))
-        .order_by(desc(ranked_scores.c.score), Lead.id)
-        .limit(10)
-    )
-
-    priority_leads = [
-        PriorityLead(
-            id=lead.id,
-            name=lead.name,
-            email=lead.email,
-            lead_type=lead.lead_type,
-            status=lead.status,
-            interest_level=lead.interest_level,
-            credit_score=lead.credit_score,
-            lead_score=lead_score,
-            source=lead.source,
-            last_contact_date=lead.last_contact_date,
-            created_at=lead.created_at,
-            conversion_probability=conversion_prob,
-            trust_score=trust_score
-        )
-        for lead, lead_score, conversion_prob, trust_score in priority_result.all()
-    ]
-
-    # === RECENT ACTIVITY ===
-    # Get recently created leads
-    recent_leads_result = await db.execute(
-        select(Lead)
-        .order_by(desc(Lead.created_at))
-        .limit(10)
-    )
-    recent_leads = recent_leads_result.scalars().all()
-    
-    recent_activity = [
-        RecentActivity(
-            id=lead.id,
-            name=lead.name,
-            email=lead.email,
-            lead_type=lead.lead_type,
-            status=lead.status,
-            created_at=lead.created_at,
-            activity_type="new_lead",
-            description=f"New {lead.lead_type or 'lead'} added"
-        )
-        for lead in recent_leads
-    ]
     
     logger.info(f"✅ Dashboard data compiled: {total_leads} leads, {analyzed_calls} analyzed calls")
     
     return DashboardResponse(
         metrics=metrics,
-        analytics=analytics,
-        priority_leads=priority_leads,
-        recent_activity=recent_activity
+        analytics=analytics
     )

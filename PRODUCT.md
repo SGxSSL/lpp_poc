@@ -25,7 +25,7 @@ Three things it should do better than an ordinary CRM, all confirmed as equally 
 ## Operating Context
 
 - Desktop first: mainly used on office computers; phones matter less.
-- Existing screens: dashboard, leads list, lead detail, officers list, about.
+- Existing screens: call list (home), leads list, lead detail (brief, calls, call quality, score history), officers, reports, how scoring works.
 - Analysis is started by hand from the lead detail page.
 
 ## Capabilities and Constraints
