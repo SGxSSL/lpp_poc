@@ -1,712 +1,144 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import {
-  ArrowUpRight,
-  Users,
-  PhoneCall,
-  Star,
-  TrendingUp,
-  Flame,
-  Target,
-  Clock,
-  Activity,
-  Brain,
-  AlertCircle,
-  TrendingDown,
-  CheckCircle,
-  XCircle,
-  Calendar,
-  BarChart3,
-  Zap,
-  Heart,
-  ThumbsUp,
-  ThumbsDown,
-  Phone,
-  Lightbulb,
-  MessageSquare,
-  Shield,
-  Award,
-  TrendingUpDown,
-  Grid3x3,
-} from "lucide-react";
-import { useRouter } from "next/navigation";
-import { getDashboardData } from "@/services/leadService";
-import {
-  PieChart,
-  Pie,
-  Cell,
-  BarChart,
-  Bar,
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-  ResponsiveContainer,
-  AreaChart,
-  Area,
-  RadarChart,
-  PolarGrid,
-  PolarAngleAxis,
-  PolarRadiusAxis,
-  Radar,
-  ScatterChart,
-  Scatter,
-  ZAxis,
-} from "recharts";
+import Link from "next/link";
+import { ArrowRight } from "lucide-react";
+import { getCallList } from "@/services/leadService";
+import { PageError, PageLoading } from "@/components/PageState";
+import { CallLink, EmptyState, HeatScale, PageHeader, PriorityBadge, Score, StatusBadge } from "@/components/ui";
+import { contactAge } from "@/lib/format";
+import { formatMetric } from "@/lib/metrics";
+import { useLoad } from "@/lib/useLoad";
 
-export default function DashboardPage() {
-  const router = useRouter();
-  const [dashboardData, setDashboardData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+const TITLE = "Who to call next";
 
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const data = await getDashboardData();
-        setDashboardData(data);
-      } catch (err) {
-        setError(err.message);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchData();
-  }, []);
+export default function CallListPage() {
+  const { data, loading, error, retry } = useLoad(getCallList);
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-indigo-500 mx-auto mb-4"></div>
-          <p className="text-gray-600">Loading dashboard...</p>
-        </div>
-      </div>
-    );
-  }
+  if (loading) return <PageLoading title={TITLE} label="Loading the call list..." />;
+  if (error) return <PageError title={TITLE} error={error} retry={retry} />;
 
-  if (error) {
-    return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-center">
-          <AlertCircle className="w-12 h-12 text-red-500 mx-auto mb-4" />
-          <p className="text-red-600 text-lg">Error: {error}</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!dashboardData) {
-    return null;
-  }
-
-  const { metrics, analytics, priority_leads } = dashboardData;
-
-  // Transform analytics data for charts
-  const statusChartData = analytics.status_distribution.map((item) => ({
-    name: item.status,
-    value: item.count,
-  }));
-
-  const typeChartData = analytics.type_distribution.map((item) => ({
-    name: item.lead_type,
-    value: item.count,
-  }));
-
-  const interestChartData = analytics.interest_distribution.map((item) => ({
-    name: item.level,
-    value: item.count,
-  }));
-
-  const creditChartData = analytics.credit_distribution.map((item) => ({
-    name: item.bucket,
-    value: item.count,
-  }));
-
-  const decisionStageData = analytics.decision_stage_distribution.map(
-    (item) => ({
-      name: item.stage,
-      count: item.count,
-      conversion: item.avg_conversion_prob || 0,
-    })
-  );
-
-  const intentStrengthData = analytics.intent_strength_distribution.map(
-    (item) => ({
-      name: item.strength,
-      value: item.count,
-    })
-  );
-
-  const emotionData = analytics.emotion_distribution.map((item) => ({
-    name: item.emotion,
-    value: item.count,
-  }));
-
-  const followupData = analytics.followup_priority_distribution.map((item) => ({
-    name: item.priority,
-    value: item.count,
-  }));
-
-  const conversionTrendData = analytics.conversion_trends.map((item) => ({
-    date: new Date(item.date).toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-    }),
-    conversion: item.avg_conversion,
-    count: item.count,
-  }));
-
-  const trustTrendData = analytics.trust_trends.map((item) => ({
-    date: new Date(item.date).toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-    }),
-    trust: item.avg_trust * 10,
-    count: item.count,
-  }));
-
-  const riskOpportunityData = analytics.risk_opportunity_matrix.map((item) => ({
-    segment: item.segment
-      .replace(/_/g, " ")
-      .replace(/\b\w/g, (l) => l.toUpperCase()),
-    count: item.count,
-    conversion: item.avg_conversion,
-    trust: item.avg_trust * 10,
-  }));
-
-  const COLORS = [
-    "#6366f1",
-    "#8b5cf6",
-    "#ec4899",
-    "#f59e0b",
-    "#10b981",
-    "#ef4444",
-  ];
-
-  const summary = [
-    {
-      title: "Total Leads",
-      value: metrics.total_leads,
-      icon: Users,
-      color: "bg-blue-100 text-blue-600",
-    },
-    {
-      title: "Active Leads",
-      value: metrics.active_leads,
-      icon: Activity,
-      color: "bg-green-100 text-green-600",
-    },
-    {
-      title: "Hot Leads",
-      value: metrics.hot_leads,
-      icon: Flame,
-      color: "bg-red-100 text-red-600",
-      subtitle: "High Priority",
-    },
-    {
-      title: "Avg Credit Score",
-      value: Math.round(metrics.avg_credit_score),
-      icon: Award,
-      color: "bg-indigo-100 text-indigo-600",
-    },
-    {
-      title: "Avg Conversion",
-      value: `${Math.round(metrics.avg_conversion_probability || 0)}%`,
-      icon: Target,
-      color: "bg-yellow-100 text-yellow-600",
-    },
-    {
-      title: "Avg Trust Score",
-      value: ((metrics.avg_trust_score || 0) * 10).toFixed(0) + "%",
-      icon: Shield,
-      color: "bg-teal-100 text-teal-600",
-    },
-    {
-      title: "Avg Clarity",
-      value: ((metrics.avg_clarity_score || 0) * 10).toFixed(0) + "%",
-      icon: MessageSquare,
-      color: "bg-purple-100 text-purple-600",
-    },
-    {
-      title: "Avg Empathy",
-      value: ((metrics.avg_empathy_score || 0) * 10).toFixed(0) + "%",
-      icon: Heart,
-      color: "bg-pink-100 text-pink-600",
-    },
+  const { summary, priority_leads: leads } = data;
+  const [first, ...others] = leads;
+  const counts = [
+    { label: "hot", value: summary.hot_leads, href: "/leads?priority=hot" },
+    { label: "active", value: summary.active_leads, href: "/leads?status=Active" },
+    { label: "with calls to analyze", value: summary.leads_waiting, href: "/leads?waiting=1" },
+    { label: "leads in total", value: summary.total_leads, href: "/leads" },
   ];
 
   return (
-    <div className="space-y-6 pb-8">
-      {/* Header */}
-      <div>
-        <h1 className="text-3xl font-bold text-gray-800">
-          Lead Intelligence Dashboard
-        </h1>
-        <p className="text-gray-500 mt-1">
-          Comprehensive insights and analytics for lead prioritization
-        </p>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-3">
+        <PageHeader title={TITLE}>
+          Open leads with the highest scores.{" "}
+          <Link href="/about" className="text-accent-strong underline underline-offset-4">
+            How scoring works
+          </Link>
+        </PageHeader>
+        <ul className="flex flex-wrap gap-x-5 text-sm text-soft">
+          {counts.map(({ label, value, href }) => (
+            <li key={label}>
+              <Link href={href} className="inline-flex min-h-8 items-center gap-1 hover:text-accent-strong hover:underline">
+                <span className="font-semibold tabular-nums text-ink">{value.toLocaleString("en-US")}</span> {label}
+              </Link>
+            </li>
+          ))}
+        </ul>
       </div>
 
-      {/* Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {summary.map(({ title, value, icon: Icon, color, subtitle }) => (
-          <div
-            key={title}
-            className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 hover:shadow-md transition"
-          >
-            <div className="flex items-center justify-between mb-3">
-              <div className={`p-3 rounded-lg ${color}`}>
-                <Icon size={24} />
-              </div>
-            </div>
-            <p className="text-sm text-gray-500 mb-1">{title}</p>
-            <h2 className="text-3xl font-bold text-gray-800">{value}</h2>
-            {subtitle && (
-              <p className="text-xs text-gray-400 mt-1">{subtitle}</p>
-            )}
-          </div>
-        ))}
-      </div>
-      {/* Priority Leads Table */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="p-6 border-b border-gray-100 flex justify-between items-center">
-          <div>
-            <h2 className="text-xl font-semibold text-gray-800 flex items-center gap-2">
-              <Star className="w-5 h-5 text-yellow-500" />
-              Priority Leads
-            </h2>
-            <p className="text-sm text-gray-500 mt-1">
-              Top 10 leads by calculated priority score
-            </p>
-          </div>
-          <button
-            onClick={() => router.push("/leads")}
-            className="flex items-center gap-1 text-sm text-indigo-600 hover:text-indigo-700 font-medium"
-          >
-            View all <ArrowUpRight size={16} />
-          </button>
+      {leads.length === 0 ? (
+        <div className="rounded-xl border border-line bg-surface">
+          <EmptyState title="No scored leads yet">
+            Open a lead and analyze its calls. Scored leads appear here, best first.{" "}
+            <Link href="/leads" className="text-accent-strong underline underline-offset-4">
+              Go to leads
+            </Link>
+          </EmptyState>
         </div>
-
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-gray-100">
-            <thead className="bg-gray-50">
-              <tr>
-                <th className="py-3 px-6 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Lead Name
-                </th>
-                <th className="py-3 px-6 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Lead Score
-                </th>
-                <th className="py-3 px-6 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Status
-                </th>
-                <th className="py-3 px-6 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Conversion
-                </th>
-                <th className="py-3 px-6 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Trust
-                </th>
-                <th className="py-3 px-6 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Credit Score
-                </th>
-                <th className="py-3 px-6 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Last Contact
-                </th>
-              </tr>
-            </thead>
-            <tbody className="bg-white divide-y divide-gray-100">
-              {priority_leads.length > 0 ? (
-                priority_leads.map((lead) => (
-                  <tr
-                    key={lead.id}
-                    className="hover:bg-gray-50 cursor-pointer transition"
-                    onClick={() => router.push(`/leads/${lead.id}`)}
-                  >
-                    <td className="py-4 px-6">
-                      <div className="flex items-center gap-2">
-                        <div className="font-medium text-gray-800">
-                          {lead.name || "N/A"}
-                        </div>
-                        {lead.lead_score >= 80 && (
-                          <Flame className="w-4 h-4 text-red-500" />
-                        )}
-                      </div>
-                      <div className="text-xs text-gray-500 mt-1">
-                        {lead.lead_type || "Unknown"}
-                      </div>
-                    </td>
-                    <td className="py-4 px-6">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`text-2xl font-bold ${
-                            lead.lead_score >= 80
-                              ? "text-green-600"
-                              : lead.lead_score >= 60
-                              ? "text-yellow-600"
-                              : "text-gray-600"
-                          }`}
-                        >
-                          {lead.lead_score
-                            ? Math.round(lead.lead_score)
-                            : "N/A"}
-                        </span>
-                      </div>
-                      <div className="w-full bg-gray-200 rounded-full h-1.5 mt-1">
-                        <div
-                          className={`h-1.5 rounded-full ${
-                            lead.lead_score >= 80
-                              ? "bg-green-500"
-                              : lead.lead_score >= 60
-                              ? "bg-yellow-500"
-                              : "bg-gray-400"
-                          }`}
-                          style={{
-                            width: `${lead.lead_score || 0}%`,
-                          }}
-                        />
-                      </div>
-                    </td>
-                    <td className="py-4 px-6">
-                      <span
-                        className={`px-3 py-1 rounded-full text-xs font-medium ${
-                          lead.status === "Active"
-                            ? "bg-green-100 text-green-700"
-                            : lead.status === "Pending"
-                            ? "bg-yellow-100 text-yellow-700"
-                            : "bg-gray-100 text-gray-700"
-                        }`}
-                      >
-                        {lead.status || "Unknown"}
-                      </span>
-                    </td>
-                    <td className="py-4 px-6">
-                      <span className="text-sm font-medium text-gray-700">
-                        {lead.conversion_probability
-                          ? `${Math.round(lead.conversion_probability)}%`
-                          : "N/A"}
-                      </span>
-                    </td>
-                    <td className="py-4 px-6">
-                      <span className="text-sm font-medium text-gray-700">
-                        {lead.trust_score
-                          ? `${Math.round(lead.trust_score * 10)}%`
-                          : "N/A"}
-                      </span>
-                    </td>
-                    <td className="py-4 px-6">
-                      <span
-                        className={`font-semibold ${
-                          lead.credit_score >= 750
-                            ? "text-green-600"
-                            : lead.credit_score >= 700
-                            ? "text-blue-600"
-                            : lead.credit_score >= 650
-                            ? "text-yellow-600"
-                            : "text-red-600"
-                        }`}
-                      >
-                        {lead.credit_score || "N/A"}
-                      </span>
-                    </td>
-                    <td className="py-4 px-6 text-sm text-gray-500">
-                      {lead.last_contact_date
-                        ? new Date(lead.last_contact_date).toLocaleDateString()
-                        : "N/A"}
-                    </td>
-                  </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan="7" className="py-12 text-center text-gray-500">
-                    No priority leads found
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Analytics Charts */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Status Distribution */}
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-lg font-semibold text-gray-800 mb-4 flex items-center gap-2">
-            <BarChart3 className="w-5 h-5 text-indigo-600" />
-            Lead Status Distribution
-          </h3>
-          <ResponsiveContainer width="100%" height={250}>
-            <PieChart>
-              <Pie
-                data={statusChartData}
-                dataKey="value"
-                nameKey="name"
-                cx="50%"
-                cy="50%"
-                outerRadius={80}
-                label={(entry) => `${entry.name}: ${entry.value}`}
-              >
-                {statusChartData.map((entry, index) => (
-                  <Cell
-                    key={`cell-${index}`}
-                    fill={COLORS[index % COLORS.length]}
-                  />
-                ))}
-              </Pie>
-              <Tooltip />
-            </PieChart>
-          </ResponsiveContainer>
-        </div>
-
-        {/* Interest Level Distribution */}
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-lg font-semibold text-gray-800 mb-4 flex items-center gap-2">
-            <Flame className="w-5 h-5 text-red-600" />
-            Interest Level Distribution
-          </h3>
-          <ResponsiveContainer width="100%" height={250}>
-            <BarChart data={interestChartData}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-              <XAxis dataKey="name" tick={{ fontSize: 12 }} />
-              <YAxis />
-              <Tooltip />
-              <Bar dataKey="value" fill="#ec4899" />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-
-        {/* Lead Type Distribution */}
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-lg font-semibold text-gray-800 mb-4 flex items-center gap-2">
-            <Target className="w-5 h-5 text-purple-600" />
-            Lead Type Breakdown
-          </h3>
-          <ResponsiveContainer width="100%" height={250}>
-            <PieChart>
-              <Pie
-                data={typeChartData}
-                dataKey="value"
-                nameKey="name"
-                cx="50%"
-                cy="50%"
-                outerRadius={80}
-                label
-              >
-                {typeChartData.map((entry, index) => (
-                  <Cell
-                    key={`cell-${index}`}
-                    fill={COLORS[index % COLORS.length]}
-                  />
-                ))}
-              </Pie>
-              <Tooltip />
-              <Legend />
-            </PieChart>
-          </ResponsiveContainer>
-        </div>
-
-        {/* Credit Score Distribution */}
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-lg font-semibold text-gray-800 mb-4 flex items-center gap-2">
-            <TrendingUp className="w-5 h-5 text-green-600" />
-            Credit Score Distribution
-          </h3>
-          <ResponsiveContainer width="100%" height={250}>
-            <BarChart data={creditChartData}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-              <XAxis dataKey="name" tick={{ fontSize: 10 }} />
-              <YAxis />
-              <Tooltip />
-              <Bar dataKey="value" fill="#10b981" />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-
-      {/* Conversion Funnel & Decision Stages */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-        <h3 className="text-lg font-semibold text-gray-800 mb-4 flex items-center gap-2">
-          <TrendingUpDown className="w-5 h-5 text-blue-600" />
-          Conversion Funnel - Decision Stages
-        </h3>
-        <ResponsiveContainer width="100%" height={300}>
-          <BarChart data={decisionStageData} layout="vertical">
-            <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-            <XAxis type="number" />
-            <YAxis dataKey="name" type="category" width={120} />
-            <Tooltip />
-            <Legend />
-            <Bar dataKey="count" fill="#6366f1" name="Lead Count" />
-            <Bar dataKey="conversion" fill="#10b981" name="Avg Conversion %" />
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
-
-      {/* Performance Trends */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-lg font-semibold text-gray-800 mb-4 flex items-center gap-2">
-            <TrendingUp className="w-5 h-5 text-green-600" />
-            Conversion Trend (30 Days)
-          </h3>
-          <ResponsiveContainer width="100%" height={250}>
-            <AreaChart data={conversionTrendData}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-              <XAxis dataKey="date" tick={{ fontSize: 10 }} />
-              <YAxis />
-              <Tooltip />
-              <Area
-                type="monotone"
-                dataKey="conversion"
-                stroke="#10b981"
-                fill="#86efac"
-                name="Conversion %"
-              />
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
-
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-lg font-semibold text-gray-800 mb-4 flex items-center gap-2">
-            <Shield className="w-5 h-5 text-teal-600" />
-            Trust Score Trend (30 Days)
-          </h3>
-          <ResponsiveContainer width="100%" height={250}>
-            <AreaChart data={trustTrendData}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-              <XAxis dataKey="date" tick={{ fontSize: 10 }} />
-              <YAxis />
-              <Tooltip />
-              <Area
-                type="monotone"
-                dataKey="trust"
-                stroke="#14b8a6"
-                fill="#5eead4"
-                name="Trust %"
-              />
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-
-      {/* Behavioral Insights */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-lg font-semibold text-gray-800 mb-4 flex items-center gap-2">
-            <Zap className="w-5 h-5 text-yellow-600" />
-            Intent Strength
-          </h3>
-          <ResponsiveContainer width="100%" height={220}>
-            <PieChart>
-              <Pie
-                data={intentStrengthData}
-                dataKey="value"
-                nameKey="name"
-                cx="50%"
-                cy="50%"
-                outerRadius={70}
-                label
-              >
-                {intentStrengthData.map((entry, index) => (
-                  <Cell
-                    key={`cell-${index}`}
-                    fill={COLORS[index % COLORS.length]}
-                  />
-                ))}
-              </Pie>
-              <Tooltip />
-              <Legend />
-            </PieChart>
-          </ResponsiveContainer>
-        </div>
-
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-lg font-semibold text-gray-800 mb-4 flex items-center gap-2">
-            <Heart className="w-5 h-5 text-pink-600" />
-            Dominant Emotions
-          </h3>
-          <ResponsiveContainer width="100%" height={220}>
-            <BarChart data={emotionData}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-              <XAxis dataKey="name" tick={{ fontSize: 10 }} />
-              <YAxis />
-              <Tooltip />
-              <Bar dataKey="value" fill="#ec4899" />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-lg font-semibold text-gray-800 mb-4 flex items-center gap-2">
-            <Clock className="w-5 h-5 text-orange-600" />
-            Follow-up Priority
-          </h3>
-          <ResponsiveContainer width="100%" height={220}>
-            <PieChart>
-              <Pie
-                data={followupData}
-                dataKey="value"
-                nameKey="name"
-                cx="50%"
-                cy="50%"
-                outerRadius={70}
-                label
-              >
-                {followupData.map((entry, index) => {
-                  const color =
-                    entry.name === "High"
-                      ? "#ef4444"
-                      : entry.name === "Medium"
-                      ? "#f59e0b"
-                      : "#10b981";
-                  return <Cell key={`cell-${index}`} fill={color} />;
-                })}
-              </Pie>
-              <Tooltip />
-              <Legend />
-            </PieChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-
-      {/* AI Insights Summary */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-        <div className="flex flex-row gap-6">
-          <div className="flex-1">
-            <h4 className="text-md font-semibold text-gray-700 mb-3 flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-red-600" />
-              Common Pain Points
-            </h4>
-            <div className="flex flex-wrap gap-2">
-              {analytics.top_pain_points &&
-              analytics.top_pain_points.length > 0 ? (
-                analytics.top_pain_points.slice(0, 10).map((item, index) => (
-                  <div
-                    key={index}
-                    className="flex items-center gap-2 px-3 py-2 bg-gray-50 rounded-lg border border-gray-200"
-                  >
-                    <span className="font-medium text-gray-700">
-                      {item.pain_point}
-                    </span>
-                    <span className="text-xs text-gray-500 bg-red-100 px-2 py-1 rounded-full">
-                      {item.frequency}x
-                    </span>
+      ) : (
+        <>
+          <FirstLead lead={first} />
+          {others.length > 0 && (
+            <ol start={2} className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+              {others.map((lead, index) => (
+                <li
+                  key={lead.id}
+                  style={{ animationDelay: `${index * 40}ms` }}
+                  className="relative grid animate-settle gap-x-6 gap-y-3 px-5 py-4 transition-colors hover:bg-canvas md:grid-cols-[13rem_1fr] xl:grid-cols-[14rem_8.5rem_1fr_auto] xl:items-center"
+                >
+                  <div className="min-w-0">
+                    <h2 className="font-semibold wrap-anywhere">
+                      {/* after:inset-0 stretches the link over the row, so the whole row is clickable */}
+                      <Link href={`/leads/${lead.id}`} className="after:absolute after:inset-0 hover:text-accent-strong">
+                        {lead.name || "Unnamed lead"}
+                      </Link>
+                    </h2>
+                    <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted">
+                      {lead.lead_type || "Loan type not set"} <StatusBadge status={lead.status} />
+                    </p>
                   </div>
-                ))
-              ) : (
-                <p className="text-sm text-gray-500 italic">
-                  No pain points available yet
-                </p>
-              )}
-            </div>
-          </div>
+                  <Score score={lead.lead_score} priority={lead.priority} />
+                  <div className="min-w-0 text-sm">
+                    <p className="text-pretty">{lead.next_actions || "No next step was suggested."}</p>
+                    {(lead.objections || lead.pain_points) && (
+                      <p className="mt-1 text-pretty text-muted">Worry: {lead.objections || lead.pain_points}</p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 xl:w-44 xl:flex-col xl:items-end">
+                    <CallLink phone={lead.phone} name={lead.name} />
+                    <p className="text-xs text-muted">Last contact: {contactAge(lead.last_contact_date).toLowerCase()}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          )}
+        </>
+      )}
+
+      <Link
+        href="/leads"
+        className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-accent-strong hover:underline"
+      >
+        See all leads by score <ArrowRight size={16} aria-hidden="true" />
+      </Link>
+    </div>
+  );
+}
+
+function FirstLead({ lead }) {
+  const worry = lead.objections || lead.pain_points;
+  return (
+    <section className="on-deep relative grid animate-settle gap-x-10 gap-y-5 rounded-2xl bg-deep p-6 text-surface lg:grid-cols-[18rem_1fr] xl:grid-cols-[20rem_1fr_auto] xl:items-center">
+      <div className="min-w-0">
+        <h2 className="text-2xl font-bold wrap-anywhere">
+          <Link href={`/leads/${lead.id}`} className="underline-offset-4 after:absolute after:inset-0 hover:underline">
+            {lead.name || "Unnamed lead"}
+          </Link>
+        </h2>
+        <p className="mt-1.5 flex flex-wrap items-center gap-2 text-sm text-on-deep">
+          {lead.lead_type || "Loan type not set"} <StatusBadge status={lead.status} />
+        </p>
+        <div className="mt-5 flex items-center gap-4">
+          <p className="font-display text-5xl leading-none font-bold">
+            <span className="sr-only">Lead score: </span>
+            {formatMetric(lead.lead_score)}
+          </p>
+          <PriorityBadge priority={lead.priority} />
+        </div>
+        <div className="mt-4">
+          <HeatScale score={lead.lead_score} onDeep />
         </div>
       </div>
-    </div>
+      <div className="min-w-0 max-w-prose">
+        <p className="font-display text-xl font-semibold text-pretty">{lead.next_actions || "No next step was suggested."}</p>
+        {worry && <p className="mt-2 text-pretty text-on-deep">Worry: {worry}</p>}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 lg:col-start-2 xl:col-start-auto xl:flex-col xl:items-end">
+        <CallLink phone={lead.phone} name={lead.name} look="bright">
+          Call {lead.phone}
+        </CallLink>
+        <p className="text-xs text-on-deep">Last contact: {contactAge(lead.last_contact_date).toLowerCase()}</p>
+      </div>
+    </section>
   );
 }

@@ -1,12 +1,12 @@
 from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
-from datetime import datetime
+from typing import Optional, List
+
+from app.schemas.lead import LeadListItem
 
 
 class DashboardMetrics(BaseModel):
     total_leads: int
     active_leads: int
-    hot_leads: int
     avg_credit_score: float
     total_calls: int
     analyzed_calls: int
@@ -86,55 +86,24 @@ class RiskOpportunitySegment(BaseModel):
     avg_trust: float
 
 
-class TopKeyword(BaseModel):
-    keyword: str
-    frequency: int
-
-
 class TopPainPoint(BaseModel):
     pain_point: str
     frequency: int
 
 
-class NextActionDistribution(BaseModel):
-    action: str
+class PriorityDistribution(BaseModel):
+    priority: Optional[str] = None  # hot, warm, cold, or None for leads without a score
     count: int
 
 
-class PriorityLead(BaseModel):
-    id: int
-    name: Optional[str] = None
-    email: Optional[str] = None
-    lead_type: Optional[str] = None
-    status: Optional[str] = None
-    interest_level: Optional[int] = None
-    credit_score: Optional[int] = None
-    lead_score: Optional[float] = None
-    source: Optional[str] = None
-    last_contact_date: Optional[datetime] = None
-    created_at: datetime
-    conversion_probability: Optional[float] = None
-    trust_score: Optional[float] = None
-
-    class Config:
-        from_attributes = True
-
-
-class RecentActivity(BaseModel):
-    id: int
-    name: Optional[str] = None
-    email: Optional[str] = None
-    lead_type: Optional[str] = None
-    status: Optional[str] = None
-    created_at: datetime
-    activity_type: str  # 'new_lead', 'call_analyzed', 'lead_scored'
-    description: Optional[str] = None
-
-    class Config:
-        from_attributes = True
+class PriorityLead(LeadListItem):
+    next_actions: Optional[str] = None
+    objections: Optional[str] = None
+    pain_points: Optional[str] = None
 
 
 class DashboardAnalytics(BaseModel):
+    priority_distribution: List[PriorityDistribution]
     status_distribution: List[StatusDistribution]
     type_distribution: List[TypeDistribution]
     interest_distribution: List[InterestDistribution]
@@ -147,13 +116,21 @@ class DashboardAnalytics(BaseModel):
     conversion_trends: List[ConversionTrend]
     trust_trends: List[TrustTrend]
     risk_opportunity_matrix: List[RiskOpportunitySegment]
-    top_keywords: List[TopKeyword]
     top_pain_points: List[TopPainPoint]
-    next_actions: List[NextActionDistribution]
 
 
 class DashboardResponse(BaseModel):
     metrics: DashboardMetrics
     analytics: DashboardAnalytics
+
+
+class CallListSummary(BaseModel):
+    total_leads: int
+    active_leads: int
+    hot_leads: int
+    leads_waiting: int  # leads with at least one call not analyzed yet
+
+
+class CallListResponse(BaseModel):
+    summary: CallListSummary
     priority_leads: List[PriorityLead]
-    recent_activity: List[RecentActivity]
